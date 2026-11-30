@@ -2,6 +2,12 @@ using System.Diagnostics;
 using SpeedEmulator.Models;
 using SpeedEmulator.Services;
 
+if (args.Contains("--icbc-corporate-posting", StringComparer.Ordinal))
+{
+    IcbcCorporatePostingInformationTests.Run();
+    return 0;
+}
+
 var tests = new (string Name, Action Run)[]
 {
     ("微信按规则自然形成大量小额收入、少量大额支出", TestNaturalDistribution),
@@ -19,6 +25,7 @@ var tests = new (string Name, Action Run)[]
     ("微信所有支出生成商户订单号且不影响收入和其他银行", TestWechatExpenseMerchantNumber),
     ("邮政微信转账支出生成外部系统流水且不影响其他银行", TestPostalWechatTransferExternalSystemFlow),
     ("农行六类摘要及短对方账号附言规则不影响其他银行", TestAgriculturalPostscriptRules),
+    ("工行对公按本方账号生成记账信息，保留导入及其他银行", IcbcCorporatePostingInformationTests.Run),
     ("微信负余额补初后保持金额条数、日期及每月次数", TestNegativeTimeCorrection),
     ("微信总进账自动分配有月度起伏且首末月按有效天数", TestAutomaticMonthlyVariation),
     ("微信手动月金额范围不被自动起伏覆盖", TestExplicitMonthlyRange)
