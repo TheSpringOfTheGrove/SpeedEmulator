@@ -340,6 +340,13 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
                 continue;
             }
 
+            // The corporate stamp resolver already reads the configured column
+            // and expands a three-character suffix into a complete code.
+            if (propertyName == "StampCode" && IsIcbcCorporatePrintContext(context))
+            {
+                continue;
+            }
+
             var value = GetBankUserColumnValue(context, values, column.Name);
             if (!string.IsNullOrWhiteSpace(value))
             {
@@ -2046,7 +2053,7 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
                     }
 
                     NormalizeVendorDynamicImageDocument(context, document);
-                    document = PrepareVendorPrintDocument(context, document);
+                    document = PrepareVendorPrintDocument(context, document, bankUser);
                     generatePdfMethod.Invoke(null, [document, path]);
                     NormalizeEverbrightPersonalElectronicFooterPdf(context, path);
                     NormalizeImportedDocumentSerialNumbersInPdf(context, path);
@@ -2780,7 +2787,7 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
             }
 
             NormalizeVendorDynamicImageDocument(context, document);
-            document = PrepareVendorPrintDocument(context, document);
+            document = PrepareVendorPrintDocument(context, document, bankUser);
             generatePdfMethod.Invoke(null, [document, path]);
             NormalizeEverbrightPersonalElectronicFooterPdf(context, path);
             NormalizeImportedDocumentSerialNumbersInPdf(context, path);
@@ -5247,6 +5254,17 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
         }
 
         var configured = ResolveConfiguredBankUserStampCode(context, bankUser, values);
+        if (IsIcbcCorporatePrintContext(context))
+        {
+            var code = NormalizeSingleLinePrintText(configured);
+            if (IsIcbcStampCodePlaceholder(code))
+                return CreateMixedIcbcStampCodePrefix() + "024";
+            if (code.Length == 3)
+                return CreateMixedIcbcStampCodePrefix() + code;
+            // Complete codes (12 or more characters) and other explicit values
+            // are printed as supplied, without truncation or random replacement.
+            return code;
+        }
         if (IsCcbPersonalPrintContext(context) && string.IsNullOrWhiteSpace(configured))
         {
             return ResolveCcbPersonalFallbackStampCode(context, bankUser);
@@ -5922,9 +5940,15 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
         return IcbcPrintDocumentAdapter.Prepare(document, context.Template.Name, rows);
     }
 
-    private static object PrepareVendorPrintDocument(PrintRenderContext context, object document)
+    private static object PrepareVendorPrintDocument(PrintRenderContext context, object document, object bankUser)
     {
         document = PrepareIcbcPersonalDocument(context, document);
+        if (IsIcbcCorporatePrintContext(context))
+        {
+            var code = Convert.ToString(bankUser.GetType().GetProperty("StampCode")?.GetValue(bankUser), CultureInfo.InvariantCulture)
+                ?? string.Empty;
+            document = IcbcCorporatePrintDocumentAdapter.Prepare(document, code);
+        }
         if (IsSpdbPersonalElectronicPrintContext(context) && context.Template.Name == "浦发个人电子版"
             && string.IsNullOrWhiteSpace(context.Template.PdfData))
         {
@@ -7095,6 +7119,15 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
         {
             // 对公摘要已绑定 ProductBrief，不能套用个人模板的“注释”映射。
             areaNum = FlowPrintFieldValues.IcbcOperationArea(context);
+            if (IsIcbcCorporatePrintContext(context))
+            {
+                // Native corporate templates label ProductCode as 业务产品种类.
+                // Read the actual detail-column binding, including explicit blanks.
+                var businessType = FlowPrintFieldValues.ReadColumn(bank, source, "业务产品种类")
+                    ?? FlowPrintFieldValues.ReadColumn(bank, source, "产品业务种类")
+                    ?? productName;
+                Set(target, nameof(FlowRecord.ProductCode), Convert.ToString(businessType, CultureInfo.CurrentCulture) ?? string.Empty);
+            }
         }
 
         if (bank.Type == BankTypes.Personal && bank.Name.Contains("民生", StringComparison.Ordinal))
@@ -7346,6 +7379,9 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
     {
         return context.Bank.Type == BankTypes.Personal && IsIcbcBank(context.Bank);
     }
+
+    private static bool IsIcbcCorporatePrintContext(PrintRenderContext context)
+        => context.Bank.Type == BankTypes.Corporate && IsIcbcBank(context.Bank);
 
     private static bool IsIcbcPersonalStatementTemplate(PrintRenderContext context)
     {
