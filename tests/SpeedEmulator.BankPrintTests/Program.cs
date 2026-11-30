@@ -62,6 +62,7 @@ internal static partial class Program
         if (args.Contains("--ccb-pdf-imports")) { TestConstructionBankCorporatePdfImports(catalog); return; }
         if (args.Contains("--spdb-name")) { TestSpdbTransactionNameFallback(catalog, renderPdf: true); return; }
         if (args.Contains("--icbc-corporate-print")) { TestIcbcCorporatePrinting(catalog, renderPdfs: args.Contains("--render")); return; }
+        if (args.Contains("--icbc-corporate-excel")) { TestIcbcCorporateExcel(catalog); return; }
         RunRegressions(catalog);
         if (args.Contains("--boc-render")) { RenderBankOfChinaTradeNames(catalog); return; }
         if (args.Contains("--abc-render")) { RenderAgriculturalOutlets(catalog); return; }

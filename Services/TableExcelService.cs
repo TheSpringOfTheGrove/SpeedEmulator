@@ -175,6 +175,12 @@ public sealed class TableExcelService : ITableExcelService
                 if (row.TryGetValue(columnIndex, out var rawValue))
                 {
                     SetEntityValue(record, column, rawValue);
+                    if (IsIcbcCorporateBank(bank) && column.Name == "记账信息")
+                    {
+                        // Native print templates consume TradeExplain, while the
+                        // detail page can retain a legacy/custom column binding.
+                        record.TradeExplain = rawValue.Trim();
+                    }
                 }
             }
 
@@ -242,6 +248,15 @@ public sealed class TableExcelService : ITableExcelService
         {
             var columnName = columnNames[index];
             var (field, type) = ExcelColumnFieldResolver.ResolveFlowRecordField(bank.Name, columnName);
+            if (IsIcbcCorporateBank(bank) && columnName == "记账信息")
+            {
+                // The detail and Excel layouts give unknown columns different
+                // extension keys. Reuse the visible binding without migrating
+                // historical records or reassigning other banks' fields.
+                field = bank.FlowColumns.FirstOrDefault(column => column.Name == "记账信息"
+                    && !string.IsNullOrWhiteSpace(column.Field))?.Field ?? nameof(FlowRecord.TradeExplain);
+                type = "Text";
+            }
             if (string.Equals(bank.Name, "招行", StringComparison.Ordinal)
                 && string.Equals(NormalizeHeader(columnName), NormalizeHeader("银行摘要"), StringComparison.OrdinalIgnoreCase))
             {
@@ -815,6 +830,11 @@ public sealed class TableExcelService : ITableExcelService
     {
         return string.Equals(bank.Name, "\u5de5\u884c", StringComparison.Ordinal)
             && string.Equals(bank.Type, BankTypes.Personal, StringComparison.Ordinal);
+    }
+
+    private static bool IsIcbcCorporateBank(Bank bank)
+    {
+        return bank.Name == "工行对公" && bank.Type == BankTypes.Corporate;
     }
 
     private static bool IsAgriculturalBankPersonal(Bank bank)
