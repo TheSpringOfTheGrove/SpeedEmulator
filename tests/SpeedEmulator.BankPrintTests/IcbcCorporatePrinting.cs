@@ -77,9 +77,10 @@ internal static partial class Program
         foreach (var entry in entries.Where(entry => entry.Template.Name.Contains("纸质版", StringComparison.Ordinal)))
         foreach (var configured in codeCases)
         {
-            var rows = Enumerable.Range(1, 36).Select(index =>
+            var rows = Enumerable.Range(1, 72).Select(index =>
             {
                 var row = BindingRow(index, imported: index % 2 == 0);
+                row.AccountTime = new DateTime(2026, index <= 36 ? 3 : 4, 21, 10, 0, 0).AddMinutes(index);
                 PutColumn(entry.Bank, row, "业务产品种类", index % 3 == 0 ? "" : index % 2 == 0 ? "网银互联" : "汇划发报");
                 row.ProductCode = "错误代码不能打印";
                 row.TradeExplain = "记账测试";
@@ -89,6 +90,7 @@ internal static partial class Program
             first.BankUser.ChapterCode = configured;
             first.BankUser.ChapterBranch = "测试支行";
             first.BankUser.ShouldPrintSeal = true;
+            first.BankUser.EndDate = new DateTime(2026, 4, 30);
             var context = new PrintRenderContext { Bank = entry.Bank, Template = entry.Template, BankUser = first.BankUser, Records = rows };
             var before = JsonSerializer.Serialize(new { context.BankUser, context.Records });
             var label = configured.Length == 0 ? "blank" : configured.Length == 3 ? "suffix" : configured.Length == 12 ? "full" : "long";
@@ -103,7 +105,8 @@ internal static partial class Program
             finally { Console.SetOut(previous); Directory.SetCurrentDirectory(Root); }
             Equal(before, JsonSerializer.Serialize(new { context.BankUser, context.Records }), "PDF导出不改用户和流水");
             using var pdf = UglyToad.PdfPig.PdfDocument.Open(path);
-            if (pdf.NumberOfPages < 2) throw new Exception("必须覆盖多页印章");
+            if (pdf.NumberOfPages < 4) throw new Exception("必须覆盖同月多页和跨月印章");
+            var pageCodes = new HashSet<string>(StringComparer.Ordinal);
             foreach (var page in pdf.GetPages())
             {
                 var text = Regex.Replace(RemoveInvisiblePrintCharacters(page.Text), @"\s+", "");
@@ -120,9 +123,11 @@ internal static partial class Program
                         .Select(match => match.Value).Where(value => value.Any(char.IsAsciiLetterUpper)).ToArray();
                     if (!matches.Any()) throw new Exception(entry.Template.Name + "/" + label + ": PDF印章编码未找到");
                     foreach (var code in matches) RequireIcbcStamp(code, configured.Length == 3 ? configured : "024");
+                    if (matches.Length != 1 || !pageCodes.Add(matches[0]))
+                        throw new Exception(entry.Template.Name + "/" + label + ": 印章随机编码必须每页不同");
                 }
             }
-            report.Add(new { Template = entry.Template.Name, Case = label, ConfiguredCode = configured, Pages = pdf.NumberOfPages, Path = path });
+            report.Add(new { Template = entry.Template.Name, Case = label, ConfiguredCode = configured, Pages = pdf.NumberOfPages, PageCodes = pageCodes.ToArray(), Path = path });
             Console.WriteLine($"PASS PDF {entry.Template.Name}/{label}: {pdf.NumberOfPages} pages, stamp and business column verified");
         }
         File.WriteAllText(Path.Combine(folder, "report.json"), JsonSerializer.Serialize(report, Json));

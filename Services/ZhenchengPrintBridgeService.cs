@@ -5257,13 +5257,10 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
         if (IsIcbcCorporatePrintContext(context))
         {
             var code = NormalizeSingleLinePrintText(configured);
-            if (IsIcbcStampCodePlaceholder(code))
-                return CreateMixedIcbcStampCodePrefix() + "024";
-            if (code.Length == 3)
-                return CreateMixedIcbcStampCodePrefix() + code;
+            var suffix = ResolveIcbcCorporateRandomStampSuffix(code);
             // Complete codes (12 or more characters) and other explicit values
             // are printed as supplied, without truncation or random replacement.
-            return code;
+            return suffix is null ? code : CreateMixedIcbcStampCodePrefix() + suffix;
         }
         if (IsCcbPersonalPrintContext(context) && string.IsNullOrWhiteSpace(configured))
         {
@@ -5279,6 +5276,26 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
         return IsIcbcStampCodePlaceholder(configured)
             ? CreateIcbcFallbackStampCode()
             : configured;
+    }
+
+    private static string? ResolveIcbcCorporateRandomStampSuffix(string code)
+        => IsIcbcStampCodePlaceholder(code) ? "024" : code.Length == 3 ? code : null;
+
+    private static Func<string> CreateIcbcCorporatePageStampCodeFactory(PrintRenderContext context, string resolvedCode)
+    {
+        var configured = NormalizeSingleLinePrintText(ResolveConfiguredBankUserStampCode(
+            context, context.BankUser, CreateValueMap(context.BankUser)));
+        var suffix = ResolveIcbcCorporateRandomStampSuffix(configured);
+        if (suffix is null) return () => resolvedCode;
+
+        var issuedCodes = new HashSet<string>(StringComparer.Ordinal);
+        return () =>
+        {
+            string code;
+            do { code = CreateMixedIcbcStampCodePrefix() + suffix; }
+            while (!issuedCodes.Add(code));
+            return code;
+        };
     }
 
     private static string ResolveConfiguredBankUserStampCode(
@@ -5947,7 +5964,7 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
         {
             var code = Convert.ToString(bankUser.GetType().GetProperty("StampCode")?.GetValue(bankUser), CultureInfo.InvariantCulture)
                 ?? string.Empty;
-            document = IcbcCorporatePrintDocumentAdapter.Prepare(document, code);
+            document = IcbcCorporatePrintDocumentAdapter.Prepare(document, CreateIcbcCorporatePageStampCodeFactory(context, code));
         }
         if (IsSpdbPersonalElectronicPrintContext(context) && context.Template.Name == "浦发个人电子版"
             && string.IsNullOrWhiteSpace(context.Template.PdfData))
