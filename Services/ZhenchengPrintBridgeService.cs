@@ -6127,6 +6127,13 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
                 || context.Template.Name.Contains("交通个人电子版", StringComparison.Ordinal));
     }
 
+    private static bool IsBocomPersonalPaperPrintContext(PrintRenderContext context)
+    {
+        return context.Bank.Type == BankTypes.Personal
+            && string.Equals(context.Bank.Name, "交行", StringComparison.Ordinal)
+            && context.Template.Name is "交通个人纸质版" or "交通个人纸质版2";
+    }
+
     private static void ApplyBocomPersonalElectronicBankUserFields(
         PrintRenderContext context,
         object target,
@@ -7108,11 +7115,12 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
             // 保留 TradeChannel（包括空值），不能被独立地点字段覆盖。
         }
 
-        if (IsBocomPersonalElectronicPrintContext(context))
+        if (IsBocomPersonalElectronicPrintContext(context)
+            || IsBocomPersonalPaperPrintContext(context))
         {
-            // The BOCOM personal electronic template's "Trading Type" column
-            // reads ProductType, whereas the local detail grid stores the value
-            // in ProductName. Do not substitute a fallback field: an empty local
+            // BOCOM personal templates render their transaction-type/method column
+            // from ProductType, whereas the local detail grid stores its value in
+            // ProductName. Do not substitute a fallback field: an empty local
             // transaction type must remain empty in the printed statement.
             productType = productName;
         }
