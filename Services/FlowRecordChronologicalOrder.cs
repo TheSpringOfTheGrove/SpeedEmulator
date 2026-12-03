@@ -18,6 +18,7 @@ internal static class FlowRecordChronologicalOrder
             .Select((record, originalIndex) => new { record, originalIndex })
             .OrderBy(item => item.record.AccountTime)
             .ThenBy(item => GetCcbCorporateDetailOrder(item.record))
+            .ThenBy(item => GetPdfStatementOrder(item.record))
             .ThenBy(item => item.record.SerialNum, StringComparer.Ordinal)
             .ThenBy(item => item.originalIndex)
             .Select(item => item.record)
@@ -51,6 +52,12 @@ internal static class FlowRecordChronologicalOrder
         }
 
         result = GetCcbCorporateDetailOrder(left).CompareTo(GetCcbCorporateDetailOrder(right));
+        if (result != 0)
+        {
+            return result;
+        }
+
+        result = GetPdfStatementOrder(left).CompareTo(GetPdfStatementOrder(right));
         return result != 0 ? result : string.CompareOrdinal(left.SerialNum, right.SerialNum);
     }
 
@@ -64,5 +71,13 @@ internal static class FlowRecordChronologicalOrder
         }
 
         return parsed;
+    }
+
+    private static long GetPdfStatementOrder(FlowRecord record)
+    {
+        return record.ExtraFields.TryGetValue("__PdfStatementOrder", out var value)
+            && long.TryParse(value, out var parsed)
+                ? parsed
+                : long.MaxValue;
     }
 }

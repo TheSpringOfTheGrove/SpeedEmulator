@@ -517,6 +517,7 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
             NormalizeCgbPersonalElectronicFooterPdf(context, path);
             NormalizeMinshengPersonalVoucherColumns(context, path);
             NormalizeBocomCorporateElectronic2CurrentPageCounts(context, path);
+            NormalizePsbcCorporateElectronic2Pdf(context, path);
             NormalizeCcbPersonalElectronic13TableBorders(context, path);
             return;
         }
@@ -10671,6 +10672,313 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
         graphics.DrawString(newValue, new XFont("SimSun", 7d, XFontStyle.Regular), XBrushes.Black,
             new XPoint(left + 1d, box.Value.Bottom - 1.2d));
         return true;
+    }
+
+    // The vendor template calculates header totals per page, synthesizes the global route
+    // number and reads its summary from a different field. Its cell alignment is also fixed.
+    // Repaint only this template from the prepared records after the native render completes.
+    private static void NormalizePsbcCorporateElectronic2Pdf(PrintRenderContext context, string path)
+    {
+        if (!string.Equals(context.Bank.Name, "邮政对公", StringComparison.Ordinal)
+            || !string.Equals(context.Template.Name, "邮政对公电子版2", StringComparison.Ordinal)
+            || !File.Exists(path))
+        {
+            return;
+        }
+
+        try
+        {
+            var records = GetVendorPrintRecords(context);
+            var incomeAmounts = records.Select(GetPsbcCorporateIncomeAmount).ToArray();
+            var expenseAmounts = records.Select(GetPsbcCorporateExpenseAmount).ToArray();
+            var incomeCount = incomeAmounts.Count(amount => amount > 0.005d);
+            var expenseCount = expenseAmounts.Count(amount => amount > 0.005d);
+            var incomeTotal = incomeAmounts.Sum().ToString("N2", CultureInfo.InvariantCulture);
+            var expenseTotal = expenseAmounts.Sum().ToString("N2", CultureInfo.InvariantCulture);
+            var incomeCountText = incomeCount.ToString(CultureInfo.InvariantCulture) + "笔";
+            var expenseCountText = expenseCount.ToString(CultureInfo.InvariantCulture) + "笔";
+
+            List<(PdfTextBox? IncomeTotal, PdfTextBox? ExpenseTotal, PdfTextBox? IncomeCount, PdfTextBox? ExpenseCount)> pageBoxes = [];
+            using (var textDocument = UglyToad.PdfPig.PdfDocument.Open(path))
+            {
+                foreach (var page in textDocument.GetPages())
+                {
+                    var boxes = page.GetWords()
+                        .Select(word => new PdfTextBox(
+                            word.Text,
+                            word.BoundingBox.Left,
+                            word.BoundingBox.Right,
+                            page.Height - word.BoundingBox.Top,
+                            page.Height - word.BoundingBox.Bottom))
+                        .ToArray();
+                    pageBoxes.Add((
+                        FindPsbcCorporateHeaderValue(boxes, 145d, 350d, 108d, 121d, requireDecimal: true),
+                        FindPsbcCorporateHeaderValue(boxes, 530d, 780d, 108d, 121d, requireDecimal: true),
+                        FindPsbcCorporateHeaderValue(boxes, 145d, 350d, 120d, 133d, requireDecimal: false),
+                        FindPsbcCorporateHeaderValue(boxes, 530d, 780d, 120d, 133d, requireDecimal: false)));
+                }
+            }
+
+            using var document = PdfReader.Open(path, PdfDocumentOpenMode.Modify);
+            var changed = false;
+            const int pageRows = 8;
+            for (var pageIndex = 0; pageIndex < document.PageCount && pageIndex < pageBoxes.Count; pageIndex++)
+            {
+                using var graphics = XGraphics.FromPdfPage(document.Pages[pageIndex], XGraphicsPdfPageOptions.Append);
+                var boxes = pageBoxes[pageIndex];
+                changed |= ReplacePsbcCorporateHeaderValue(graphics, boxes.IncomeTotal, incomeTotal);
+                changed |= ReplacePsbcCorporateHeaderValue(graphics, boxes.ExpenseTotal, expenseTotal);
+                changed |= ReplacePsbcCorporateHeaderValue(graphics, boxes.IncomeCount, incomeCountText);
+                changed |= ReplacePsbcCorporateHeaderValue(graphics, boxes.ExpenseCount, expenseCountText);
+                var pageRecords = records.Skip(pageIndex * pageRows).Take(pageRows).ToArray();
+                for (var rowIndex = 0; rowIndex < pageRecords.Length; rowIndex++)
+                {
+                    ReplacePsbcCorporateElectronic2Row(graphics, context.Bank, pageRecords[rowIndex], rowIndex);
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                document.Save(path);
+            }
+        }
+        catch
+        {
+            if (IsPrintBridgeDebugEnabledGlobal())
+            {
+                throw;
+            }
+        }
+    }
+
+    private static double GetPsbcCorporateIncomeAmount(FlowRecord record)
+    {
+        var credit = Math.Abs(record.CreditAmount ?? 0d);
+        if (credit > 0.005d)
+        {
+            return credit;
+        }
+
+        var amount = record.TradeMoney ?? 0d;
+        return amount > 0.005d ? amount : 0d;
+    }
+
+    private static double GetPsbcCorporateExpenseAmount(FlowRecord record)
+    {
+        var debit = Math.Abs(record.DebitAmount ?? 0d);
+        if (debit > 0.005d)
+        {
+            return debit;
+        }
+
+        var amount = record.TradeMoney ?? 0d;
+        return amount < -0.005d ? Math.Abs(amount) : 0d;
+    }
+
+    private static PdfTextBox? FindPsbcCorporateHeaderValue(
+        IEnumerable<PdfTextBox> boxes,
+        double minLeft,
+        double maxLeft,
+        double minTop,
+        double maxTop,
+        bool requireDecimal)
+    {
+        foreach (var box in boxes)
+        {
+            if (box.Left >= minLeft
+                && box.Left <= maxLeft
+                && box.Top >= minTop
+                && box.Top <= maxTop
+                && (requireDecimal
+                    ? Regex.IsMatch(box.Text, @"^\d[\d,]*\.\d{2}$")
+                    : Regex.IsMatch(box.Text, @"^\d+$")))
+            {
+                return box;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool ReplacePsbcCorporateHeaderValue(XGraphics graphics, PdfTextBox? box, string value)
+    {
+        if (box is null)
+        {
+            return false;
+        }
+
+        var font = new XFont("SimHei", 8d, XFontStyle.Regular);
+        var valueWidth = graphics.MeasureString(value, font).Width;
+        var left = box.Value.Left - 1d;
+        var width = Math.Max(box.Value.Right - box.Value.Left, valueWidth) + 3d;
+        graphics.DrawRectangle(
+            XBrushes.White,
+            left,
+            box.Value.Top - 1d,
+            width,
+            box.Value.Bottom - box.Value.Top + 2d);
+        graphics.DrawString(
+            value,
+            font,
+            XBrushes.Black,
+            new XPoint(box.Value.Left, box.Value.Bottom - 0.8d));
+        return true;
+    }
+
+    private static void ReplacePsbcCorporateElectronic2Row(
+        XGraphics graphics,
+        Bank bank,
+        FlowRecord record,
+        int rowIndex)
+    {
+        const double firstRowTop = 165.614d;
+        const double rowHeight = 46.176d;
+        var top = firstRowTop + (rowIndex * rowHeight);
+        var bottom = top + rowHeight;
+
+        DrawPsbcCorporateMoneyCell(graphics, 159d, 219d, top, bottom, Math.Abs(record.DebitAmount ?? 0d));
+        DrawPsbcCorporateMoneyCell(graphics, 219d, 281d, top, bottom, Math.Abs(record.CreditAmount ?? 0d));
+        DrawPsbcCorporateMoneyCell(graphics, 281d, 343d, top, bottom, record.Balance ?? record.BalanceAmount ?? 0d);
+        DrawPsbcCorporateCenteredCell(graphics, 343d, 419d, top, bottom,
+            ReadPsbcCorporateColumn(bank, record, "对方账号", record.OppositeAccount));
+        DrawPsbcCorporateCenteredCell(graphics, 419d, 497d, top, bottom,
+            ReadPsbcCorporateColumn(bank, record, "对方户名", record.OppositeUsername));
+        DrawPsbcCorporateCenteredCell(graphics, 497d, 573d, top, bottom,
+            ReadPsbcCorporateColumn(bank, record, "对方行名", record.OppositeBank));
+        DrawPsbcCorporateCenteredCell(graphics, 573d, 619d, top, bottom,
+            ReadPsbcCorporateColumn(bank, record, "用途", record.Usage));
+        DrawPsbcCorporateCenteredCell(graphics, 619d, 665d, top, bottom,
+            ReadPsbcCorporateColumn(bank, record, "附言", record.Remark));
+        DrawPsbcCorporateCenteredCell(graphics, 665d, 711d, top, bottom,
+            ReadPsbcCorporateColumn(bank, record, "摘要", record.ProductBrief));
+        DrawPsbcCorporateCenteredCell(graphics, 711d, 757d, top, bottom,
+            ReadPsbcCorporateColumn(bank, record, "交易流水号", record.SerialNum));
+        DrawPsbcCorporateCenteredCell(graphics, 757d, 803d, top, bottom,
+            ReadPsbcCorporateColumn(bank, record, "全局路由号", record.ReceiptNum));
+    }
+
+    private static string ReadPsbcCorporateColumn(Bank bank, FlowRecord record, string columnName, string? fallback)
+    {
+        if (record.IsDocumentImported && record.ExtraFields.TryGetValue(columnName, out var importedValue))
+        {
+            return NormalizeSingleLinePrintText(importedValue ?? string.Empty);
+        }
+
+        var value = FlowPrintFieldValues.ReadColumn(bank, record, columnName);
+        return NormalizeSingleLinePrintText(value is null
+            ? fallback ?? string.Empty
+            : Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty);
+    }
+
+    private static void DrawPsbcCorporateMoneyCell(
+        XGraphics graphics,
+        double left,
+        double right,
+        double top,
+        double bottom,
+        double amount)
+    {
+        ClearPsbcCorporateCell(graphics, left, right, top, bottom);
+        var text = amount.ToString("N2", CultureInfo.InvariantCulture);
+        var fontSize = 7.5d;
+        var font = new XFont("SimHei", fontSize, XFontStyle.Regular);
+        while (fontSize > 5d && graphics.MeasureString(text, font).Width > right - left - 5d)
+        {
+            fontSize -= 0.5d;
+            font = new XFont("SimHei", fontSize, XFontStyle.Regular);
+        }
+
+        var size = graphics.MeasureString(text, font);
+        var x = right - size.Width - 2d;
+        var lineHeight = fontSize + 1.5d;
+        var y = top + ((bottom - top - lineHeight) / 2d) + fontSize;
+        graphics.DrawString(text, font, XBrushes.Black, new XPoint(x, y));
+    }
+
+    private static void DrawPsbcCorporateCenteredCell(
+        XGraphics graphics,
+        double left,
+        double right,
+        double top,
+        double bottom,
+        string value)
+    {
+        ClearPsbcCorporateCell(graphics, left, right, top, bottom);
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return;
+        }
+
+        var fontSize = 7.5d;
+        var font = new XFont("SimHei", fontSize, XFontStyle.Regular);
+        var lineHeight = fontSize + 3.5d;
+        var lines = WrapPsbcCorporateCellText(graphics, font, value, right - left - 5d);
+        while (fontSize > 5d && lines.Count * lineHeight > bottom - top - 2d)
+        {
+            fontSize -= 0.5d;
+            font = new XFont("SimHei", fontSize, XFontStyle.Regular);
+            lineHeight = fontSize + 3d;
+            lines = WrapPsbcCorporateCellText(graphics, font, value, right - left - 5d);
+        }
+
+        var firstBaseline = top + ((bottom - top - (lines.Count * lineHeight)) / 2d) + fontSize;
+        for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
+        {
+            var line = lines[lineIndex];
+            var size = graphics.MeasureString(line, font);
+            graphics.DrawString(
+                line,
+                font,
+                XBrushes.Black,
+                new XPoint(left + ((right - left - size.Width) / 2d), firstBaseline + (lineIndex * lineHeight)));
+        }
+    }
+
+    private static IReadOnlyList<string> WrapPsbcCorporateCellText(
+        XGraphics graphics,
+        XFont font,
+        string value,
+        double maxWidth)
+    {
+        var lines = new List<string>();
+        var current = new StringBuilder();
+        foreach (var character in value)
+        {
+            current.Append(character);
+            if (current.Length <= 1 || graphics.MeasureString(current.ToString(), font).Width <= maxWidth)
+            {
+                continue;
+            }
+
+            current.Length--;
+            lines.Add(current.ToString());
+            current.Clear();
+            current.Append(character);
+        }
+
+        if (current.Length > 0)
+        {
+            lines.Add(current.ToString());
+        }
+
+        return lines;
+    }
+
+    private static void ClearPsbcCorporateCell(
+        XGraphics graphics,
+        double left,
+        double right,
+        double top,
+        double bottom)
+    {
+        const double inset = 0.6d;
+        graphics.DrawRectangle(
+            XBrushes.White,
+            left + inset,
+            top + inset,
+            right - left - (inset * 2d),
+            bottom - top - (inset * 2d));
     }
 
     private readonly record struct PdfTextBox(string Text, double Left, double Right, double Top, double Bottom);

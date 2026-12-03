@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Windows;
 using Microsoft.Win32;
 using SpeedEmulator.Models;
 using System.Windows.Media;
@@ -11,6 +12,8 @@ using System.Windows.Media.Imaging;
 using TesseractOCR;
 using TesseractOCR.Enums;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.Core;
+using UglyToad.PdfPig.Graphics;
 using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 using UglyToad.PdfPig.Exceptions;
 using UglyToad.PdfPig.Geometry;
@@ -62,10 +65,20 @@ public sealed partial class PdfImportService : IPdfImportService
         new("工行对公", "中国工商银行对公账户明细清单 PDF", ["中国工商银行账户明细清单", "本方账号户名", "对方账号", "借贷标志"]),
         new("光大对公", "中国光大银行对公账户对账单 PDF", ["中国光大银行对公账户对账单", "账户名称", "借/贷", "流水号"]),
         new("建行对公", "中国建设银行对公活期存款明细账/账户明细信息 PDF", ["中国建设银行"]),
+        new("邮政对公", "中国邮政储蓄银行账户交易明细专用回单 PDF", ["中国邮政储蓄银行账户交易明细专用回单", "收入总金额", "支出总金额", "交易流水号", "全局路由号"]),
         new("交行对公", "交通银行对公明细对账单 PDF", ["交通银行", "明细对账单", "会计日期", "对方账号"]),
         new("民生对公", "中国民生银行对公单位账户对账单 PDF", ["单位账户对账单", "客户名称", "客户账号", "对方户名/账号"]),
         new("农行对公", "中国农业银行对公账户明细 PDF", ["账户明细", "户名", "收入金额", "对方开户行"])
     ];
+
+    private static readonly string[] PsbcCorporateColumnHeaders =
+    [
+        "序号", "交易时间", "记账日期", "支出金额", "收入金额", "余额", "对方账号",
+        "对方户名", "对方行名", "用途", "附言", "摘要", "交易流水号", "全局路由号"
+    ];
+
+    private static readonly Lazy<IReadOnlyDictionary<char, IReadOnlyList<PsbcBinaryGlyph>>> PsbcStampCodeTemplates =
+        new(CreatePsbcStampCodeTemplates, LazyThreadSafetyMode.ExecutionAndPublication);
 
     private static readonly string[] IcbcPersonalChannels =
     [
@@ -422,6 +435,16 @@ public sealed partial class PdfImportService : IPdfImportService
             throw new InvalidDataException(CreateUnsupportedCcbCorporateLayoutMessage());
         }
 
+        if (string.Equals(bank.Name, "邮政对公", StringComparison.OrdinalIgnoreCase))
+        {
+            if (IsSupportedPsbcCorporateLayout(document))
+            {
+                return;
+            }
+
+            throw new InvalidDataException(CreateUnsupportedPsbcCorporateLayoutMessage());
+        }
+
         if (string.Equals(bank.Name, "工行对公", StringComparison.OrdinalIgnoreCase))
         {
             if (GetIcbcCorporateLayout(signatureText) != IcbcCorporateLayout.Unsupported)
@@ -478,6 +501,7 @@ public sealed partial class PdfImportService : IPdfImportService
             "广发" => true,
             "支付宝" => true,
             "邮政" => true,
+            "邮政对公" => true,
             "浦发对公" => true,
             "中信对公" => true,
             "工行对公" => true,
@@ -492,7 +516,32 @@ public sealed partial class PdfImportService : IPdfImportService
 
     private static bool RequiresTableCellParsing(string bankName)
     {
-        return string.Equals(bankName, "建行对公", StringComparison.Ordinal);
+        return string.Equals(bankName, "建行对公", StringComparison.Ordinal)
+            || string.Equals(bankName, "邮政对公", StringComparison.Ordinal);
+    }
+
+    private static bool IsSupportedPsbcCorporateLayout(PdfExtractedDocument document)
+    {
+        var signatureText = BuildTemplateSignatureText(document);
+        var required = new[]
+        {
+            "中国邮政储蓄银行账户交易明细专用回单",
+            "账号",
+            "户名",
+            "收入总金额",
+            "支出总金额",
+            "收入总笔数",
+            "支出总笔数",
+            "起止日期",
+            "数据查询导出时间"
+        };
+        return required.All(item => signatureText.Contains(item, StringComparison.Ordinal))
+            && HasPsbcCorporateTableHeader(document);
+    }
+
+    private static string CreateUnsupportedPsbcCorporateLayoutMessage()
+    {
+        return "当前邮政对公 PDF 格式不支持。目前仅支持“中国邮政储蓄银行账户交易明细专用回单”横向14列表格格式。";
     }
 
     private static bool IsSupportedCibCorporateLayout(PdfExtractedDocument document)
@@ -656,8 +705,34 @@ public sealed partial class PdfImportService : IPdfImportService
                         continue;
                     }
 
+                    var firstPageCellIndex = extracted.TableCells.Count;
                     foreach (var pathItem in page.Paths)
                     {
+                        var addedSubpath = false;
+                        for (var subpathIndex = 0; subpathIndex < pathItem.Count; subpathIndex++)
+                        {
+                            var subpathBounds = pathItem[subpathIndex].GetBoundingRectangle();
+                            if (subpathBounds is not { } subpathRectangle
+                                || subpathRectangle.Width < 3d
+                                || subpathRectangle.Height < 3d)
+                            {
+                                continue;
+                            }
+
+                            extracted.TableCells.Add(new PdfTableCellBox(
+                                page.Number,
+                                subpathRectangle.Left,
+                                subpathRectangle.Right,
+                                page.Height - subpathRectangle.Top,
+                                page.Height - subpathRectangle.Bottom));
+                            addedSubpath = true;
+                        }
+
+                        if (addedSubpath)
+                        {
+                            continue;
+                        }
+
                         var bounds = pathItem.GetBoundingRectangle();
                         if (bounds is not { } rectangle
                             || rectangle.Width < 3d
@@ -672,6 +747,11 @@ public sealed partial class PdfImportService : IPdfImportService
                             rectangle.Right,
                             page.Height - rectangle.Top,
                             page.Height - rectangle.Bottom));
+                    }
+
+                    if (extracted.TableCells.Count - firstPageCellIndex <= 1)
+                    {
+                        extracted.TableCells.AddRange(ReconstructPdfTableCells(page.Paths, page.Number, page.Height));
                     }
 
                     if (extracted.Images.Count == 0)
@@ -731,6 +811,153 @@ public sealed partial class PdfImportService : IPdfImportService
         return extracted;
     }
 
+    private static IReadOnlyList<PdfTableCellBox> ReconstructPdfTableCells(
+        IEnumerable<PdfPath> paths,
+        int pageNumber,
+        double pageHeight)
+    {
+        var verticalSegments = new List<PdfLineSegment>();
+        var horizontalSegments = new List<PdfLineSegment>();
+        foreach (var path in paths)
+        {
+            var pathBounds = path.GetBoundingRectangle();
+            if (pathBounds is { } rectangle)
+            {
+                if (rectangle.Width <= 2d && rectangle.Height >= 3d)
+                {
+                    var x = (rectangle.Left + rectangle.Right) / 2d;
+                    verticalSegments.Add(new PdfLineSegment(x, rectangle.Bottom, x, rectangle.Top));
+                }
+                else if (rectangle.Height <= 2d && rectangle.Width >= 3d)
+                {
+                    var y = (rectangle.Bottom + rectangle.Top) / 2d;
+                    horizontalSegments.Add(new PdfLineSegment(rectangle.Left, y, rectangle.Right, y));
+                }
+            }
+
+            for (var subpathIndex = 0; subpathIndex < path.Count; subpathIndex++)
+            {
+                foreach (var command in path[subpathIndex].Commands)
+                {
+                    if (command is not PdfSubpath.Line line)
+                    {
+                        continue;
+                    }
+
+                    var segment = new PdfLineSegment(line.From.X, line.From.Y, line.To.X, line.To.Y);
+                    if (Math.Abs(segment.X1 - segment.X2) <= 0.5d && Math.Abs(segment.Y1 - segment.Y2) >= 3d)
+                    {
+                        verticalSegments.Add(segment);
+                    }
+                    else if (Math.Abs(segment.Y1 - segment.Y2) <= 0.5d && Math.Abs(segment.X1 - segment.X2) >= 3d)
+                    {
+                        horizontalSegments.Add(segment);
+                    }
+                }
+            }
+        }
+
+        if (verticalSegments.Count < 2 || horizontalSegments.Count < 2)
+        {
+            return [];
+        }
+
+        var yCoordinates = ClusterPdfCoordinates(horizontalSegments.Select(item => (item.Y1 + item.Y2) / 2d));
+        var cells = new List<PdfTableCellBox>();
+        for (var yIndex = 0; yIndex < yCoordinates.Count - 1; yIndex++)
+        {
+            var bottom = yCoordinates[yIndex];
+            var top = yCoordinates[yIndex + 1];
+            if (top - bottom < 3d)
+            {
+                continue;
+            }
+
+            var rowXCoordinates = RemoveNearDuplicatePdfCoordinates(
+                ClusterPdfCoordinates(verticalSegments
+                    .Where(item => Math.Min(item.Y1, item.Y2) <= bottom + 0.75d
+                        && Math.Max(item.Y1, item.Y2) >= top - 0.75d)
+                    .Select(item => (item.X1 + item.X2) / 2d)),
+                3d);
+            for (var xIndex = 0; xIndex < rowXCoordinates.Count - 1; xIndex++)
+            {
+                var left = rowXCoordinates[xIndex];
+                var right = rowXCoordinates[xIndex + 1];
+                if (right - left < 3d
+                    || !HasCoveringPdfVertical(verticalSegments, left, bottom, top)
+                    || !HasCoveringPdfVertical(verticalSegments, right, bottom, top)
+                    || !HasCoveringPdfHorizontal(horizontalSegments, bottom, left, right)
+                    || !HasCoveringPdfHorizontal(horizontalSegments, top, left, right))
+                {
+                    continue;
+                }
+
+                cells.Add(new PdfTableCellBox(
+                    pageNumber,
+                    left,
+                    right,
+                    pageHeight - top,
+                    pageHeight - bottom));
+            }
+        }
+
+        return cells;
+    }
+
+    private static List<double> ClusterPdfCoordinates(IEnumerable<double> values)
+    {
+        var result = new List<double>();
+        foreach (var value in values.OrderBy(item => item))
+        {
+            if (result.Count == 0 || Math.Abs(result[^1] - value) > 0.75d)
+            {
+                result.Add(value);
+            }
+            else
+            {
+                result[^1] = (result[^1] + value) / 2d;
+            }
+        }
+
+        return result;
+    }
+
+    private static List<double> RemoveNearDuplicatePdfCoordinates(IReadOnlyList<double> values, double minimumGap)
+    {
+        var result = new List<double>();
+        foreach (var value in values)
+        {
+            if (result.Count == 0 || value - result[^1] >= minimumGap)
+            {
+                result.Add(value);
+            }
+        }
+
+        return result;
+    }
+
+    private static bool HasCoveringPdfVertical(
+        IEnumerable<PdfLineSegment> segments,
+        double x,
+        double bottom,
+        double top)
+    {
+        return segments.Any(item => Math.Abs((item.X1 + item.X2) / 2d - x) <= 0.75d
+            && Math.Min(item.Y1, item.Y2) <= bottom + 0.75d
+            && Math.Max(item.Y1, item.Y2) >= top - 0.75d);
+    }
+
+    private static bool HasCoveringPdfHorizontal(
+        IEnumerable<PdfLineSegment> segments,
+        double y,
+        double left,
+        double right)
+    {
+        return segments.Any(item => Math.Abs((item.Y1 + item.Y2) / 2d - y) <= 0.75d
+            && Math.Min(item.X1, item.X2) <= left + 0.75d
+            && Math.Max(item.X1, item.X2) >= right - 0.75d);
+    }
+
     private static PdfImportResult ParseSpecializedBankPdf(
         string path,
         Bank bank,
@@ -766,6 +993,7 @@ public sealed partial class PdfImportService : IPdfImportService
             "工行对公" => ParseIcbcCorporatePdf(bank, bankUser, document, result),
             "光大对公" => ParseEverbrightCorporatePdf(bank, bankUser, document, result),
             "建行对公" => ParseCcbCorporatePdf(bank, bankUser, document, result),
+            "邮政对公" => ParsePsbcCorporatePdf(bank, bankUser, document, result),
             "交行对公" => ParseBocomCorporatePdf(bank, bankUser, document, result),
             "民生对公" => ParseCmbcCorporatePdf(bank, bankUser, document, result),
             "农行对公" => ParseAbcCorporatePdf(bank, bankUser, document, result),
@@ -3775,6 +4003,471 @@ public sealed partial class PdfImportService : IPdfImportService
         return parsedUser;
     }
 
+    private static bool ParsePsbcCorporatePdf(Bank bank, BankUser user, PdfExtractedDocument document, PdfImportResult result)
+    {
+        var header = ParsePsbcCorporateHeader(document);
+        SetUserNamed(user, bank, "客户账口", header.AccountNo);
+        SetUserNamed(user, bank, "账户名称", header.AccountName);
+        SetUserNamed(user, bank, "打印日期", header.ExportTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+        SetUserNamed(user, bank, "开始日期", header.StartDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        SetUserNamed(user, bank, "结束日期", header.EndDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        SetUserNamed(user, bank, "抬头", "中国邮政储蓄银行账户交易明细专用回单");
+        user.AccountNo = header.AccountNo;
+        user.AccountName = header.AccountName;
+        user["收入总金额"] = FormatMoney(header.IncomeTotal);
+        user["支出总金额"] = FormatMoney(header.ExpenseTotal);
+        user["收入总笔数"] = header.IncomeCount.ToString(CultureInfo.InvariantCulture);
+        user["支出总笔数"] = header.ExpenseCount.ToString(CultureInfo.InvariantCulture);
+
+        var rows = BuildPsbcCorporateCellRows(document);
+        if (rows.Count == 0)
+        {
+            throw new InvalidDataException(CreateUnsupportedPsbcCorporateLayoutMessage());
+        }
+
+        for (var index = 0; index < rows.Count; index++)
+        {
+            if (!TryParsePsbcCorporateRecord(rows[index], bank, user, out var record)
+                || record.Index != index + 1)
+            {
+                throw new InvalidDataException(CreateUnsupportedPsbcCorporateLayoutMessage());
+            }
+
+            result.FlowRecords.Add(record);
+        }
+
+        ValidatePsbcCorporateTotalsAndBalances(user, bank, header, result.FlowRecords);
+        ImportPsbcCorporateStamp(bank, user, document, result.FlowRecords);
+        return true;
+    }
+
+    private static PsbcCorporateHeader ParsePsbcCorporateHeader(PdfExtractedDocument document)
+    {
+        var firstPage = document.Lines.FirstOrDefault()?.PageNumber ?? 1;
+        var text = NormalizeTemplateSignatureText(string.Join("\n", document.Lines
+            .Where(item => item.PageNumber == firstPage)
+            .Take(100)
+            .Select(item => item.Text)));
+        var accountMatch = Regex.Match(text, @"账号[：:]?(?<account>\d{12,})户名[：:]?(?<name>.+?)收入总金额[：:]?");
+        var totalsMatch = Regex.Match(text, @"收入总金额[：:]?(?<income>[\d,.]+)支出总金额[：:]?(?<expense>[\d,.]+)");
+        var countsMatch = Regex.Match(text, @"收入总笔数[：:]?(?<income>\d+)笔?支出总笔数[：:]?(?<expense>\d+)笔?");
+        var rangeMatch = Regex.Match(text, @"起止日期[：:]?(?<start>\d{4}[-./年]\d{1,2}[-./月]\d{1,2}日?)(?:至|[-~—])(?<end>\d{4}[-./年]\d{1,2}[-./月]\d{1,2}日?)");
+        var exportMatch = Regex.Match(text, @"数据查询导出时间[：:]?(?<time>\d{4}[-./年]\d{1,2}[-./月]\d{1,2}日?\d{1,2}:\d{2}:\d{2})");
+        if (!accountMatch.Success
+            || !totalsMatch.Success
+            || !countsMatch.Success
+            || !rangeMatch.Success
+            || !exportMatch.Success
+            || !TryParsePsbcDate(rangeMatch.Groups["start"].Value, out var startDate)
+            || !TryParsePsbcDate(rangeMatch.Groups["end"].Value, out var endDate)
+            || !TryParsePsbcDateTime(exportMatch.Groups["time"].Value, out var exportTime)
+            || ParseDoubleOrNull(totalsMatch.Groups["income"].Value) is not { } incomeTotal
+            || ParseDoubleOrNull(totalsMatch.Groups["expense"].Value) is not { } expenseTotal
+            || !int.TryParse(countsMatch.Groups["income"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var incomeCount)
+            || !int.TryParse(countsMatch.Groups["expense"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var expenseCount))
+        {
+            throw new InvalidDataException(CreateUnsupportedPsbcCorporateLayoutMessage());
+        }
+
+        return new PsbcCorporateHeader(
+            accountMatch.Groups["account"].Value,
+            CleanPdfValue(accountMatch.Groups["name"].Value),
+            incomeTotal,
+            expenseTotal,
+            incomeCount,
+            expenseCount,
+            startDate,
+            endDate,
+            exportTime);
+    }
+
+    private static bool TryParsePsbcDate(string value, out DateTime parsed)
+    {
+        var normalized = (value ?? string.Empty)
+            .Replace('年', '-')
+            .Replace('月', '-')
+            .Replace("日", string.Empty, StringComparison.Ordinal)
+            .Replace('.', '-')
+            .Replace('/', '-');
+        return DateTime.TryParseExact(
+            normalized,
+            ["yyyy-M-d", "yyyy-MM-dd"],
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.None,
+            out parsed);
+    }
+
+    private static bool TryParsePsbcDateTime(string value, out DateTime parsed)
+    {
+        var match = Regex.Match(value ?? string.Empty, @"(?<date>\d{4}[-./年]\d{1,2}[-./月]\d{1,2}日?)\s*(?<time>\d{1,2}:\d{2}:\d{2})");
+        if (match.Success && TryParsePsbcDate(match.Groups["date"].Value, out var date)
+            && TimeSpan.TryParseExact(match.Groups["time"].Value, ["h\\:mm\\:ss", "hh\\:mm\\:ss"], CultureInfo.InvariantCulture, out var time))
+        {
+            parsed = date.Date + time;
+            return true;
+        }
+
+        parsed = default;
+        return false;
+    }
+
+    private static IReadOnlyList<PsbcCorporateCellRow> BuildPsbcCorporateCellRows(PdfExtractedDocument document)
+    {
+        var rows = new List<PsbcCorporateCellRow>();
+        foreach (var pageGroup in document.TableCells
+            .GroupBy(item => item.PageNumber)
+            .OrderBy(group => group.Key))
+        {
+            var pageCells = GetPsbcCorporatePageCells(pageGroup);
+            var pageCharacters = document.Characters
+                .Where(item => item.PageNumber == pageGroup.Key)
+                .ToList();
+            var anchors = pageCells
+                .Where(item => item.Left < 70d)
+                .Select(item => new
+                {
+                    Box = item,
+                    Text = ExtractPsbcCorporateCellText(pageCharacters, item)
+                })
+                .Where(item => Regex.IsMatch(item.Text, @"^\d+$"))
+                .OrderBy(item => item.Box.Top)
+                .ToList();
+            if (anchors.Count == 0)
+            {
+                continue;
+            }
+
+            foreach (var anchor in anchors)
+            {
+                var rowBoxes = pageCells
+                    .Where(item => Math.Abs(item.Top - anchor.Box.Top) <= 0.75d
+                        && Math.Abs(item.Bottom - anchor.Box.Bottom) <= 0.75d)
+                    .OrderBy(item => item.Left)
+                    .ToList();
+                if (rowBoxes.Count != PsbcCorporateColumnHeaders.Length)
+                {
+                    throw new InvalidDataException(CreateUnsupportedPsbcCorporateLayoutMessage());
+                }
+
+                rows.Add(new PsbcCorporateCellRow(
+                    pageGroup.Key,
+                    anchor.Box.Top,
+                    rowBoxes.Select(item => ExtractPsbcCorporateCellText(pageCharacters, item)).ToList()));
+            }
+        }
+
+        return rows;
+    }
+
+    private static bool HasPsbcCorporateTableHeader(PdfExtractedDocument document)
+    {
+        foreach (var pageGroup in document.TableCells.GroupBy(item => item.PageNumber))
+        {
+            var pageCells = GetPsbcCorporatePageCells(pageGroup);
+            var pageCharacters = document.Characters.Where(item => item.PageNumber == pageGroup.Key).ToList();
+            if (HasPsbcCorporateTableHeader(pageCells, pageCharacters))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static List<PdfTableCellBox> GetPsbcCorporatePageCells(IEnumerable<PdfTableCellBox> pageCells)
+    {
+        return pageCells
+            .Where(item => item.Right - item.Left is >= 20d and <= 200d)
+            .GroupBy(item => new
+            {
+                Left = Math.Round(item.Left, 1),
+                Right = Math.Round(item.Right, 1),
+                Top = Math.Round(item.Top, 1),
+                Bottom = Math.Round(item.Bottom, 1)
+            })
+            .Select(group => group.First())
+            .ToList();
+    }
+
+    private static bool HasPsbcCorporateTableHeader(
+        IReadOnlyList<PdfTableCellBox> pageCells,
+        IReadOnlyList<PdfTextWord> pageCharacters)
+    {
+        return pageCells
+            .GroupBy(item => new { Top = Math.Round(item.Top, 1), Bottom = Math.Round(item.Bottom, 1) })
+            .Select(group => group.OrderBy(item => item.Left).ToList())
+            .Where(group => group.Count == PsbcCorporateColumnHeaders.Length)
+            .Any(group => group
+                .Select((box, index) => string.Equals(
+                    NormalizeTemplateSignatureText(ExtractPsbcCorporateCellText(pageCharacters, box)),
+                    PsbcCorporateColumnHeaders[index],
+                    StringComparison.Ordinal))
+                .All(matches => matches));
+    }
+
+    private static string ExtractPsbcCorporateCellText(
+        IReadOnlyList<PdfTextWord> pageCharacters,
+        PdfTableCellBox box)
+    {
+        var characters = pageCharacters
+            .Where(item => GetHorizontalCenter(item) >= box.Left - 0.2d
+                && GetHorizontalCenter(item) <= box.Right + 0.2d
+                && ((item.Top + item.Bottom) / 2d) >= box.Top - 0.2d
+                && ((item.Top + item.Bottom) / 2d) <= box.Bottom + 0.2d)
+            .OrderBy(item => (item.Top + item.Bottom) / 2d)
+            .ThenBy(item => item.Left)
+            .ToList();
+        if (characters.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var lines = new List<List<PdfTextWord>>();
+        foreach (var character in characters)
+        {
+            var center = (character.Top + character.Bottom) / 2d;
+            if (lines.Count == 0
+                || Math.Abs(lines[^1].Average(item => (item.Top + item.Bottom) / 2d) - center) > 5d)
+            {
+                lines.Add([character]);
+            }
+            else
+            {
+                lines[^1].Add(character);
+            }
+        }
+
+        return CleanPdfValue(string.Concat(lines.SelectMany(line => line.OrderBy(item => item.Left)).Select(item => item.Text)));
+    }
+
+    private static bool TryParsePsbcCorporateRecord(
+        PsbcCorporateCellRow row,
+        Bank bank,
+        BankUser user,
+        out FlowRecord record)
+    {
+        record = new FlowRecord();
+        if (row.Cells.Count != PsbcCorporateColumnHeaders.Length
+            || !int.TryParse(row.Cells[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var sequence)
+            || sequence <= 0
+            || !TryParsePsbcDateTime(row.Cells[1], out var transactionTime)
+            || !TryParsePsbcDate(row.Cells[2], out var bookingDate)
+            || ParseDoubleOrNull(row.Cells[5]) is not { } balance
+            || ParseDoubleOrNull(row.Cells[3]) is not { } debit
+            || ParseDoubleOrNull(row.Cells[4]) is not { } credit
+            || (Math.Abs(debit) > 0.005d) == (Math.Abs(credit) > 0.005d))
+        {
+            return false;
+        }
+
+        record.Index = sequence;
+        record.BankId = bank.Id;
+        record.BankUserId = user.Id;
+        record.Account = user.AccountNo;
+        record.AccountTime = transactionTime;
+        record.Balance = balance;
+        record.BalanceAmount = balance;
+        record.OppositeAccount = row.Cells[6];
+        record.OppositeUsername = row.Cells[7];
+        record.OppositeBank = row.Cells[8];
+        record.Usage = row.Cells[9];
+        record.Remark = row.Cells[10];
+        record.ProductBrief = row.Cells[11];
+        record.ProductName = row.Cells[11];
+        record.VoucherNum = row.Cells[12];
+        record.SerialNum = row.Cells[12];
+        record.LogNum = row.Cells[12];
+        record.SequenceNum = sequence.ToString(CultureInfo.InvariantCulture);
+        record.ReceiptNum = row.Cells[13];
+        record.Currency = "人民币";
+        record.ExtraFields["__PdfStatementOrder"] = sequence.ToString(CultureInfo.InvariantCulture);
+        ApplyCorporateDebitCredit(record, row.Cells[3], row.Cells[4], "支出金额", "收入金额");
+
+        for (var index = 0; index < PsbcCorporateColumnHeaders.Length; index++)
+        {
+            SetFlowRaw(record, PsbcCorporateColumnHeaders[index], row.Cells[index]);
+        }
+        SetFlowRaw(record, "交易日期", transactionTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+        SetFlowRaw(record, "记账日期", bookingDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        SetFlowRaw(record, "凭证号码", record.VoucherNum);
+        return record.TradeMoney.HasValue;
+    }
+
+    private static void ValidatePsbcCorporateTotalsAndBalances(
+        BankUser user,
+        Bank bank,
+        PsbcCorporateHeader header,
+        IReadOnlyList<FlowRecord> records)
+    {
+        var incomeRows = records.Count(item => item.IncomeAttribute == "收入");
+        var expenseRows = records.Count(item => item.IncomeAttribute == "支出");
+        var incomeTotal = records.Sum(item => item.CreditAmount ?? 0d);
+        var expenseTotal = records.Sum(item => item.DebitAmount ?? 0d);
+        if (records.Count != header.IncomeCount + header.ExpenseCount
+            || incomeRows != header.IncomeCount
+            || expenseRows != header.ExpenseCount
+            || Math.Abs(incomeTotal - header.IncomeTotal) > 0.02d
+            || Math.Abs(expenseTotal - header.ExpenseTotal) > 0.02d)
+        {
+            throw new InvalidDataException(CreateUnsupportedPsbcCorporateLayoutMessage());
+        }
+
+        var first = records[0];
+        var openingBalance = Math.Round(
+            first.Balance!.Value - first.TradeMoney!.Value,
+            2,
+            MidpointRounding.AwayFromZero);
+        var previousBalance = openingBalance;
+        foreach (var record in records)
+        {
+            var expected = Math.Round(previousBalance + record.TradeMoney!.Value, 2, MidpointRounding.AwayFromZero);
+            if (!record.Balance.HasValue || Math.Abs(record.Balance.Value - expected) > 0.02d)
+            {
+                throw new InvalidDataException(CreateUnsupportedPsbcCorporateLayoutMessage());
+            }
+
+            previousBalance = record.Balance.Value;
+        }
+
+        SetUserNamed(user, bank, "期初余额", FormatMoney(openingBalance));
+    }
+
+    private static void ImportPsbcCorporateStamp(
+        Bank bank,
+        BankUser user,
+        PdfExtractedDocument document,
+        IReadOnlyList<FlowRecord> records)
+    {
+        var stampImage = document.Images
+            .Where(item => item.PixelWidth >= 250
+                && item.PixelHeight >= 150
+                && item.PixelWidth > item.PixelHeight
+                && item.PixelWidth <= item.PixelHeight * 2)
+            .OrderByDescending(item => item.PixelWidth * item.PixelHeight)
+            .FirstOrDefault();
+        if (stampImage is null)
+        {
+            throw new InvalidDataException("当前邮政对公 PDF 未找到可识别的印章图片，无法识别章内支行和章内编码。");
+        }
+
+        var tessdataPath = Path.Combine(AppContext.BaseDirectory, "tessdata");
+        if (!File.Exists(Path.Combine(tessdataPath, "chi_sim.traineddata")))
+        {
+            throw new InvalidDataException("本地印章 OCR 模型缺失，无法识别邮政对公章内支行。");
+        }
+
+        try
+        {
+            var flattenedPng = FlattenCcbStampImage(stampImage.PngData);
+            using var flattened = TesseractOCR.Pix.Image.LoadFromMemory(flattenedPng);
+            using var scaled = flattened.Scale(3f, 3f);
+            using var engine = new Engine(tessdataPath, Language.ChineseSimplified, EngineMode.LstmOnly);
+            var branch = string.Empty;
+            foreach (var region in new[]
+            {
+                CreateCcbStampRegion(scaled.Width, scaled.Height, 0.18d, 0.40d, 0.64d, 0.24d),
+                CreateCcbStampRegion(scaled.Width, scaled.Height, 0.12d, 0.36d, 0.76d, 0.30d)
+            })
+            {
+                using var page = engine.Process(scaled, region, PageSegMode.SingleLine);
+                branch = ExtractCcbStampBranch(page.Text);
+                if (!string.IsNullOrWhiteSpace(branch))
+                {
+                    break;
+                }
+            }
+
+            branch = ResolvePsbcStampBranch(branch, records);
+
+            var code = RecognizePsbcStampCode(stampImage.PngData, tessdataPath);
+            if (string.IsNullOrWhiteSpace(branch) || !Regex.IsMatch(code, @"^[A-Z0-9]{16}$"))
+            {
+                throw new InvalidDataException(
+                    $"当前邮政对公 PDF 的印章未能完整识别，章内支行：{FirstNotBlank(branch, "未识别")}；章内编码：{FirstNotBlank(code, "未识别")}。");
+            }
+
+            SetUserNamed(user, bank, "章内支行", branch);
+            SetUserNamed(user, bank, "章内编码", code);
+        }
+        catch (InvalidDataException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidDataException($"邮政对公印章识别失败：{ex.Message}", ex);
+        }
+    }
+
+    private static string ResolvePsbcStampBranch(string ocrBranch, IReadOnlyList<FlowRecord> records)
+    {
+        if (string.IsNullOrWhiteSpace(ocrBranch))
+        {
+            return string.Empty;
+        }
+
+        var candidates = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var source in records.Select(item => item.OppositeBank).Where(item => !string.IsNullOrWhiteSpace(item)))
+        {
+            var normalized = CleanPdfValue(source);
+            var companyIndex = normalized.LastIndexOf("有限公司", StringComparison.Ordinal);
+            if (companyIndex >= 0)
+            {
+                normalized = normalized[(companyIndex + "有限公司".Length)..];
+            }
+
+            if (!Regex.IsMatch(normalized, @"(?:支行|分行|营业部)$"))
+            {
+                continue;
+            }
+
+            for (var start = 0; start < normalized.Length; start++)
+            {
+                var suffix = normalized[start..];
+                if (suffix.Length is >= 4 and <= 14)
+                {
+                    candidates.Add(suffix);
+                }
+            }
+        }
+
+        var resolved = candidates
+            .Select(item => new
+            {
+                Value = item,
+                Distance = ComputeTextEditDistance(ocrBranch, item),
+                LengthDifference = Math.Abs(ocrBranch.Length - item.Length)
+            })
+            .Where(item => item.LengthDifference <= 1 && item.Distance <= 2)
+            .OrderBy(item => item.Distance)
+            .ThenBy(item => item.LengthDifference)
+            .ThenByDescending(item => item.Value.Length)
+            .FirstOrDefault();
+        return resolved?.Value ?? ocrBranch;
+    }
+
+    private static int ComputeTextEditDistance(string left, string right)
+    {
+        var previous = Enumerable.Range(0, right.Length + 1).ToArray();
+        var current = new int[right.Length + 1];
+        for (var leftIndex = 1; leftIndex <= left.Length; leftIndex++)
+        {
+            current[0] = leftIndex;
+            for (var rightIndex = 1; rightIndex <= right.Length; rightIndex++)
+            {
+                var substitution = previous[rightIndex - 1]
+                    + (left[leftIndex - 1] == right[rightIndex - 1] ? 0 : 1);
+                current[rightIndex] = Math.Min(
+                    Math.Min(previous[rightIndex] + 1, current[rightIndex - 1] + 1),
+                    substitution);
+            }
+
+            (previous, current) = (current, previous);
+        }
+
+        return previous[right.Length];
+    }
+
     private static bool ParseCcbCorporatePdf(Bank bank, BankUser user, PdfExtractedDocument document, PdfImportResult result)
     {
         var layout = GetCcbCorporateLayout(BuildTemplateSignatureText(document));
@@ -4074,6 +4767,377 @@ public sealed partial class PdfImportService : IPdfImportService
         using var output = new MemoryStream();
         encoder.Save(output);
         return output.ToArray();
+    }
+
+    private static string RecognizePsbcStampCode(byte[] pngData, string tessdataPath)
+    {
+        var mask = CreatePsbcRedInkMask(pngData);
+        var left = Math.Max(0, (int)Math.Floor(mask.Width * 0.14d));
+        var right = Math.Min(mask.Width - 1, (int)Math.Ceiling(mask.Width * 0.86d));
+        var top = Math.Max(0, (int)Math.Floor(mask.Height * 0.75d));
+        var bottom = Math.Min(mask.Height - 1, (int)Math.Ceiling(mask.Height * 0.89d));
+        var components = FindPsbcStampGlyphComponents(mask, left, top, right, bottom)
+            .Where(item => item.PixelCount >= 8 && item.Height >= 9 && item.Width is >= 2 and <= 20)
+            .OrderBy(item => item.Left)
+            .ToList();
+        if (components.Count != 16)
+        {
+            return string.Empty;
+        }
+
+        var flattenedPng = FlattenCcbStampImage(pngData);
+        using var flattened = TesseractOCR.Pix.Image.LoadFromMemory(flattenedPng);
+        using var scaled = flattened.Scale(6f, 6f);
+        using var ocrEngine = new Engine(tessdataPath, Language.English, EngineMode.LstmOnly);
+        ocrEngine.SetVariable("tessedit_char_whitelist", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+        var builder = new StringBuilder(16);
+        foreach (var component in components)
+        {
+            var glyph = NormalizePsbcGlyph(mask, component);
+            var ranked = PsbcStampCodeTemplates.Value
+                .Select(item => new
+                {
+                    Character = item.Key,
+                    Distance = item.Value.Min(template =>
+                        ComputePsbcGlyphDistance(glyph, template)
+                        + Math.Abs(component.Width / (double)component.Height - template.SourceAspectRatio) * 0.18d
+                        + (glyph.HoleCount > 0 && template.HoleCount == 0 ? 0.70d : 0d))
+                })
+                .OrderBy(item => item.Distance)
+                .ToList();
+            var best = ranked[0];
+            var padding = 2;
+            var region = new TesseractOCR.Rect(
+                Math.Max(0, (component.Left - padding) * 6),
+                Math.Max(0, (component.Top - padding) * 6),
+                Math.Min(scaled.Width - Math.Max(0, (component.Left - padding) * 6), (component.Width + padding * 2) * 6),
+                Math.Min(scaled.Height - Math.Max(0, (component.Top - padding) * 6), (component.Height + padding * 2) * 6));
+            using var ocrPage = ocrEngine.Process(scaled, region, PageSegMode.SingleChar);
+            var ocrCharacter = Regex.Replace((ocrPage.Text ?? string.Empty).ToUpperInvariant(), @"[^A-Z0-9]", string.Empty);
+            if (best.Distance > 0.72d)
+            {
+                return string.Empty;
+            }
+
+            var selectedCharacter = ocrCharacter.Length == 1
+                && ocrPage.MeanConfidence >= 0.84f
+                && ranked.Take(3).Any(item => item.Character == ocrCharacter[0])
+                    ? ocrCharacter[0]
+                    : best.Character;
+            builder.Append(selectedCharacter);
+        }
+
+        return builder.ToString();
+    }
+
+    private static PsbcBinaryMask CreatePsbcRedInkMask(byte[] pngData)
+    {
+        using var input = new MemoryStream(pngData);
+        var decoder = BitmapDecoder.Create(input, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+        var source = new FormatConvertedBitmap(decoder.Frames[0], PixelFormats.Bgra32, null, 0d);
+        var stride = source.PixelWidth * 4;
+        var sourcePixels = new byte[stride * source.PixelHeight];
+        source.CopyPixels(sourcePixels, stride, 0);
+        var pixels = new bool[source.PixelWidth * source.PixelHeight];
+        for (var index = 0; index < pixels.Length; index++)
+        {
+            var sourceIndex = index * 4;
+            var blue = sourcePixels[sourceIndex];
+            var green = sourcePixels[sourceIndex + 1];
+            var red = sourcePixels[sourceIndex + 2];
+            var alpha = sourcePixels[sourceIndex + 3];
+            pixels[index] = alpha >= 24
+                && red >= 60
+                && red >= green + 20
+                && red >= blue + 20;
+        }
+
+        return new PsbcBinaryMask(source.PixelWidth, source.PixelHeight, pixels);
+    }
+
+    private static IReadOnlyList<PsbcGlyphComponent> FindPsbcStampGlyphComponents(
+        PsbcBinaryMask mask,
+        int left,
+        int top,
+        int right,
+        int bottom)
+    {
+        var visited = new bool[mask.Pixels.Length];
+        var components = new List<PsbcGlyphComponent>();
+        var queue = new Queue<(int X, int Y)>();
+        for (var y = top; y <= bottom; y++)
+        {
+            for (var x = left; x <= right; x++)
+            {
+                var startIndex = y * mask.Width + x;
+                if (visited[startIndex] || !mask.Pixels[startIndex])
+                {
+                    continue;
+                }
+
+                visited[startIndex] = true;
+                queue.Enqueue((x, y));
+                var minX = x;
+                var maxX = x;
+                var minY = y;
+                var maxY = y;
+                var count = 0;
+                while (queue.Count > 0)
+                {
+                    var current = queue.Dequeue();
+                    count++;
+                    minX = Math.Min(minX, current.X);
+                    maxX = Math.Max(maxX, current.X);
+                    minY = Math.Min(minY, current.Y);
+                    maxY = Math.Max(maxY, current.Y);
+                    for (var offsetY = -1; offsetY <= 1; offsetY++)
+                    {
+                        for (var offsetX = -1; offsetX <= 1; offsetX++)
+                        {
+                            if (offsetX == 0 && offsetY == 0)
+                            {
+                                continue;
+                            }
+
+                            var nextX = current.X + offsetX;
+                            var nextY = current.Y + offsetY;
+                            if (nextX < left || nextX > right || nextY < top || nextY > bottom)
+                            {
+                                continue;
+                            }
+
+                            var nextIndex = nextY * mask.Width + nextX;
+                            if (!visited[nextIndex] && mask.Pixels[nextIndex])
+                            {
+                                visited[nextIndex] = true;
+                                queue.Enqueue((nextX, nextY));
+                            }
+                        }
+                    }
+                }
+
+                components.Add(new PsbcGlyphComponent(minX, minY, maxX, maxY, count));
+            }
+        }
+
+        return components;
+    }
+
+    private static PsbcBinaryGlyph NormalizePsbcGlyph(PsbcBinaryMask mask, PsbcGlyphComponent component)
+    {
+        var source = new bool[component.Width * component.Height];
+        for (var y = 0; y < component.Height; y++)
+        {
+            for (var x = 0; x < component.Width; x++)
+            {
+                source[y * component.Width + x] = mask.Pixels[(component.Top + y) * mask.Width + component.Left + x];
+            }
+        }
+
+        return NormalizePsbcGlyph(source, component.Width, component.Height);
+    }
+
+    private static PsbcBinaryGlyph NormalizePsbcGlyph(bool[] source, int sourceWidth, int sourceHeight)
+    {
+        const int width = 28;
+        const int height = 36;
+        const int padding = 2;
+        var scale = Math.Min((width - padding * 2d) / sourceWidth, (height - padding * 2d) / sourceHeight);
+        var targetWidth = Math.Max(1, (int)Math.Round(sourceWidth * scale));
+        var targetHeight = Math.Max(1, (int)Math.Round(sourceHeight * scale));
+        var offsetX = (width - targetWidth) / 2;
+        var offsetY = (height - targetHeight) / 2;
+        var target = new bool[width * height];
+        for (var y = 0; y < targetHeight; y++)
+        {
+            var sourceY = Math.Clamp((int)Math.Floor(y / scale), 0, sourceHeight - 1);
+            for (var x = 0; x < targetWidth; x++)
+            {
+                var sourceX = Math.Clamp((int)Math.Floor(x / scale), 0, sourceWidth - 1);
+                target[(offsetY + y) * width + offsetX + x] = source[sourceY * sourceWidth + sourceX];
+            }
+        }
+
+        return new PsbcBinaryGlyph(
+            width,
+            height,
+            target,
+            sourceWidth / (double)sourceHeight,
+            CountPsbcGlyphHoles(source, sourceWidth, sourceHeight));
+    }
+
+    private static int CountPsbcGlyphHoles(bool[] pixels, int width, int height)
+    {
+        var visited = new bool[pixels.Length];
+        var queue = new Queue<(int X, int Y)>();
+        var holes = 0;
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var index = y * width + x;
+                if (pixels[index] || visited[index])
+                {
+                    continue;
+                }
+
+                visited[index] = true;
+                queue.Enqueue((x, y));
+                var touchesBorder = false;
+                while (queue.Count > 0)
+                {
+                    var current = queue.Dequeue();
+                    touchesBorder |= current.X == 0
+                        || current.Y == 0
+                        || current.X == width - 1
+                        || current.Y == height - 1;
+                    foreach (var offset in new[] { (-1, 0), (1, 0), (0, -1), (0, 1) })
+                    {
+                        var nextX = current.X + offset.Item1;
+                        var nextY = current.Y + offset.Item2;
+                        if (nextX < 0 || nextX >= width || nextY < 0 || nextY >= height)
+                        {
+                            continue;
+                        }
+
+                        var nextIndex = nextY * width + nextX;
+                        if (!pixels[nextIndex] && !visited[nextIndex])
+                        {
+                            visited[nextIndex] = true;
+                            queue.Enqueue((nextX, nextY));
+                        }
+                    }
+                }
+
+                if (!touchesBorder)
+                {
+                    holes++;
+                }
+            }
+        }
+
+        return holes;
+    }
+
+    private static IReadOnlyDictionary<char, IReadOnlyList<PsbcBinaryGlyph>> CreatePsbcStampCodeTemplates()
+    {
+        const string characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        return characters.ToDictionary(
+            character => character,
+            character => (IReadOnlyList<PsbcBinaryGlyph>)Enumerable.Range(16, 17)
+                .Select(fontSize => RenderPsbcStampCodeTemplate(character, fontSize))
+                .ToList());
+    }
+
+    private static PsbcBinaryGlyph RenderPsbcStampCodeTemplate(char character, double fontSize)
+    {
+        const int bitmapWidth = 52;
+        const int bitmapHeight = 52;
+        var visual = new DrawingVisual();
+        using (var drawing = visual.RenderOpen())
+        {
+            drawing.DrawRectangle(Brushes.White, null, new System.Windows.Rect(0, 0, bitmapWidth, bitmapHeight));
+            var text = new FormattedText(
+                character.ToString(),
+                CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight,
+                new Typeface(new FontFamily("SimSun"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
+                fontSize,
+                Brushes.Black,
+                1d);
+            drawing.DrawText(text, new Point(4d, 2d));
+        }
+
+        var bitmap = new RenderTargetBitmap(bitmapWidth, bitmapHeight, 96d, 96d, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        var stride = bitmapWidth * 4;
+        var pixels = new byte[stride * bitmapHeight];
+        bitmap.CopyPixels(pixels, stride, 0);
+        var binary = new bool[bitmapWidth * bitmapHeight];
+        var minX = bitmapWidth;
+        var maxX = -1;
+        var minY = bitmapHeight;
+        var maxY = -1;
+        for (var y = 0; y < bitmapHeight; y++)
+        {
+            for (var x = 0; x < bitmapWidth; x++)
+            {
+                var index = y * bitmapWidth + x;
+                var pixelIndex = index * 4;
+                var isInk = pixels[pixelIndex + 3] >= 24
+                    && pixels[pixelIndex] + pixels[pixelIndex + 1] + pixels[pixelIndex + 2] < 650;
+                binary[index] = isInk;
+                if (!isInk)
+                {
+                    continue;
+                }
+
+                minX = Math.Min(minX, x);
+                maxX = Math.Max(maxX, x);
+                minY = Math.Min(minY, y);
+                maxY = Math.Max(maxY, y);
+            }
+        }
+
+        if (maxX < minX || maxY < minY)
+        {
+            throw new InvalidOperationException("无法创建邮政印章编码字形模板。");
+        }
+
+        var width = maxX - minX + 1;
+        var height = maxY - minY + 1;
+        var cropped = new bool[width * height];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                cropped[y * width + x] = binary[(minY + y) * bitmapWidth + minX + x];
+            }
+        }
+
+        return NormalizePsbcGlyph(cropped, width, height);
+    }
+
+    private static double ComputePsbcGlyphDistance(PsbcBinaryGlyph source, PsbcBinaryGlyph template)
+    {
+        var best = double.MaxValue;
+        for (var offsetY = -1; offsetY <= 1; offsetY++)
+        {
+            for (var offsetX = -1; offsetX <= 1; offsetX++)
+            {
+                var intersection = 0;
+                var union = 0;
+                for (var y = 0; y < source.Height; y++)
+                {
+                    for (var x = 0; x < source.Width; x++)
+                    {
+                        var sourceInk = source.Pixels[y * source.Width + x];
+                        var templateX = x - offsetX;
+                        var templateY = y - offsetY;
+                        var templateInk = templateX >= 0
+                            && templateX < template.Width
+                            && templateY >= 0
+                            && templateY < template.Height
+                            && template.Pixels[templateY * template.Width + templateX];
+                        if (sourceInk || templateInk)
+                        {
+                            union++;
+                            if (sourceInk && templateInk)
+                            {
+                                intersection++;
+                            }
+                        }
+                    }
+                }
+
+                if (union > 0)
+                {
+                    best = Math.Min(best, 1d - intersection / (double)union);
+                }
+            }
+        }
+
+        return best;
     }
 
     private static void AddCcbCorporateStampWarning(PdfImportResult result, string message, int? pageNumber = null)
@@ -12455,11 +13519,42 @@ public sealed partial class PdfImportService : IPdfImportService
 
     private sealed record CcbCorporateCellRow(int PageNumber, double Top, IReadOnlyList<string> Cells);
 
+    private sealed record PsbcCorporateCellRow(int PageNumber, double Top, IReadOnlyList<string> Cells);
+
+    private sealed record PsbcCorporateHeader(
+        string AccountNo,
+        string AccountName,
+        double IncomeTotal,
+        double ExpenseTotal,
+        int IncomeCount,
+        int ExpenseCount,
+        DateTime StartDate,
+        DateTime EndDate,
+        DateTime ExportTime);
+
+    private sealed record PsbcBinaryMask(int Width, int Height, bool[] Pixels);
+
+    private sealed record PsbcBinaryGlyph(
+        int Width,
+        int Height,
+        bool[] Pixels,
+        double SourceAspectRatio,
+        int HoleCount);
+
+    private sealed record PsbcGlyphComponent(int Left, int Top, int Right, int Bottom, int PixelCount)
+    {
+        public int Width => Right - Left + 1;
+
+        public int Height => Bottom - Top + 1;
+    }
+
     private sealed record PdfTextLine(int PageNumber, int LineNumber, string Text);
 
     private sealed record PdfTextWord(int PageNumber, string Text, double Left, double Right, double Top, double Bottom);
 
     private sealed record PdfTableCellBox(int PageNumber, double Left, double Right, double Top, double Bottom);
+
+    private sealed record PdfLineSegment(double X1, double Y1, double X2, double Y2);
 
     private sealed record PdfEmbeddedImage(
         int PageNumber,

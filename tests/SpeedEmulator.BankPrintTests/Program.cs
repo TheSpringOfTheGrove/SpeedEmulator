@@ -60,6 +60,7 @@ internal static partial class Program
         if (args.Contains("--wechat-fields")) { TestWechatPersonalStatementFields(catalog); return; }
         if (args.Contains("--ccb-serials")) { TestConstructionBankCorporateSerialNumbers(catalog, renderPdfs: true); return; }
         if (args.Contains("--ccb-pdf-imports")) { TestConstructionBankCorporatePdfImports(catalog); return; }
+        if (args.Contains("--psbc-corporate-pdf-imports")) { TestPostalCorporatePdfImports(catalog); return; }
         if (args.Contains("--spdb-name")) { TestSpdbTransactionNameFallback(catalog, renderPdf: true); return; }
         if (args.Contains("--icbc-corporate-print")) { TestIcbcCorporatePrinting(catalog, renderPdfs: args.Contains("--render")); return; }
         if (args.Contains("--icbc-corporate-excel")) { TestIcbcCorporateExcel(catalog); return; }
