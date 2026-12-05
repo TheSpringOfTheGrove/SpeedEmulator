@@ -205,7 +205,9 @@ public sealed partial class PdfImportService : IPdfImportService
     // WeChat statements keep the eight transaction fields in stable vertical columns.
     // Content-order extraction loses those boundaries whenever a counterparty or an order
     // number wraps, so use the table geometry before falling back to text-order parsing.
-    private static readonly PdfPositionedColumnSpec[] WechatPersonalColumns =
+    private const double DefaultWechatMerchantOrderBoundary = 468d;
+
+    private static PdfPositionedColumnSpec[] CreateWechatPersonalColumns(double merchantOrderBoundary) =>
     [
         new("TradeOrder", 35, 148),
         new("TradeTime", 148, 208),
@@ -213,8 +215,8 @@ public sealed partial class PdfImportService : IPdfImportService
         new("Direction", 256, 318),
         new("PaymentMethod", 318, 370),
         new("Amount", 370, 418),
-        new("Counterparty", 418, 468),
-        new("MerchantOrder", 468, 560)
+        new("Counterparty", 418, merchantOrderBoundary),
+        new("MerchantOrder", merchantOrderBoundary, 560)
     ];
 
     private static readonly PdfPositionedColumnSpec[] SpdbCorporateColumns =
@@ -8845,9 +8847,10 @@ public sealed partial class PdfImportService : IPdfImportService
         // WeChat puts a transaction order and the matching date/time on separate vertical
         // lines. Midpoint bands split those cells between adjacent rows, so each row must
         // begin at its order-number anchor and extend to the next anchor.
+        var merchantOrderBoundary = ResolveWechatMerchantOrderBoundary(words);
         return BuildPositionedRowsWithTopLead(
-            SplitWechatWordsAtColumnBoundaries(words),
-            WechatPersonalColumns,
+            SplitWechatWordsAtColumnBoundaries(words, merchantOrderBoundary),
+            CreateWechatPersonalColumns(merchantOrderBoundary),
             IsWechatPositionedHeaderWord,
             IsWechatPositionedFooterWord,
             @"^\d{16,}",
@@ -8859,13 +8862,52 @@ public sealed partial class PdfImportService : IPdfImportService
             CleanWechatPositionedWordText);
     }
 
+    private static double ResolveWechatMerchantOrderBoundary(IReadOnlyList<PdfTextWord> words)
+    {
+        // The Microsoft Print to PDF variant uses a table that is about 12 points wider
+        // than the original WeChat statement. Only move the final boundary when a page
+        // contains both matching headers; PDFs without this signature retain the proven
+        // 468-point boundary used by existing imports.
+        foreach (var pageWords in words.GroupBy(word => word.PageNumber).OrderBy(group => group.Key))
+        {
+            var counterpartyHeader = pageWords.FirstOrDefault(word =>
+                string.Equals(CleanPdfValue(word.Text), "交易对方", StringComparison.Ordinal));
+            var merchantHeader = pageWords.FirstOrDefault(word =>
+                string.Equals(CleanPdfValue(word.Text), "商户单号", StringComparison.Ordinal));
+            if (counterpartyHeader is null
+                || merchantHeader is null
+                || merchantHeader.Left <= counterpartyHeader.Right)
+            {
+                continue;
+            }
+
+            if (counterpartyHeader.Right <= DefaultWechatMerchantOrderBoundary + 1d)
+            {
+                return DefaultWechatMerchantOrderBoundary;
+            }
+
+            var characterWidth = (counterpartyHeader.Right - counterpartyHeader.Left) / 4d;
+            var inferredBoundary = counterpartyHeader.Right
+                + Math.Clamp(characterWidth * 0.2d, 1.5d, 3d);
+            if (inferredBoundary > DefaultWechatMerchantOrderBoundary + 1d
+                && inferredBoundary < merchantHeader.Left - 1d
+                && inferredBoundary <= 490d)
+            {
+                return inferredBoundary;
+            }
+        }
+
+        return DefaultWechatMerchantOrderBoundary;
+    }
+
     private static IReadOnlyList<PdfTextWord> SplitWechatWordsAtColumnBoundaries(
-        IReadOnlyList<PdfTextWord> words)
+        IReadOnlyList<PdfTextWord> words,
+        double merchantOrderBoundary)
     {
         // Only this boundary is affected by WeChat's overlapping counterparty and
         // merchant-order text objects. Splitting the order/time boundary would damage
         // order numbers because the source embeds the date in the same PDF word.
-        var boundaries = new[] { 468d };
+        var boundaries = new[] { merchantOrderBoundary };
         var splitWords = new List<PdfTextWord>(words.Count);
 
         foreach (var word in words)
@@ -8893,12 +8935,12 @@ public sealed partial class PdfImportService : IPdfImportService
                 splitWords.Add(word with
                 {
                     Text = word.Text[..embeddedMerchantStart],
-                    Right = 468d
+                    Right = merchantOrderBoundary
                 });
                 splitWords.Add(word with
                 {
                     Text = word.Text[embeddedMerchantStart..],
-                    Left = 468d
+                    Left = merchantOrderBoundary
                 });
                 continue;
             }
