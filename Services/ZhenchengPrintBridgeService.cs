@@ -488,6 +488,23 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
             return;
         }
 
+        if (IsCcbPersonalPaperBottomAlignedTemplate(context))
+        {
+            var bankUserValues = CreateValueMap(context.BankUser);
+            var stampCode = ResolveBankUserStampCode(context, context.BankUser, bankUserValues);
+            var stampBranch = FirstNotBlank(
+                context.BankUser.ChapterBranch,
+                GetValue(bankUserValues, "StampBranch"),
+                GetValue(bankUserValues, "ChapterBranch"),
+                context.BankUser.OpenBranch);
+            QuestPdfPrintService.ExportConstructionPersonalPaper(
+                context,
+                path,
+                stampCode,
+                stampBranch);
+            return;
+        }
+
         var forceVendorRenderer = ShouldForceVendorRenderer(context);
         if (fallbackService is not null
             && !forceVendorRenderer
@@ -4913,8 +4930,74 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
         var normalizedPdfData = NormalizeStimulsoftTemplateSortDirection(
             pdfData,
             context.Template.Config.Descending);
+        normalizedPdfData = NormalizeCcbPersonalElectronic37BodyLayout(context, normalizedPdfData);
         normalizedPdfData = NormalizeAgriculturalPersonalLatestBalanceFormat(context, normalizedPdfData);
         return NormalizeAgriculturalPersonalLatestTimeFormat(context, normalizedPdfData);
+    }
+
+    private static string NormalizeCcbPersonalElectronic37BodyLayout(
+        PrintRenderContext context,
+        string pdfData)
+    {
+        if (!IsCcbPersonalElectronic37Template(context))
+        {
+            return pdfData;
+        }
+
+        foreach (var componentName in new[]
+                 {
+                     "Text17", "Text18", "Text19", "Text20", "Text21", "Text22", "Text23"
+                 })
+        {
+            pdfData = RewriteStimulsoftComponentProperty(
+                pdfData,
+                componentName,
+                "VertAlignment",
+                "Bottom");
+        }
+
+        foreach (var componentName in new[] { "Text19", "Text20" })
+        {
+            pdfData = RewriteStimulsoftComponentProperty(
+                pdfData,
+                componentName,
+                "Font",
+                "Arial,9");
+        }
+
+        return pdfData;
+    }
+
+    private static string RewriteStimulsoftComponentProperty(
+        string pdfData,
+        string componentName,
+        string propertyName,
+        string propertyValue)
+    {
+        var escapedComponentName = Regex.Escape(componentName);
+        var componentPattern = $@"(?<open><{escapedComponentName}\b[^>]*>)(?<body>.*?)(?<close></{escapedComponentName}>)";
+        return Regex.Replace(
+            pdfData,
+            componentPattern,
+            componentMatch =>
+            {
+                var body = componentMatch.Groups["body"].Value;
+                var escapedPropertyName = Regex.Escape(propertyName);
+                var propertyPattern = $@"(<{escapedPropertyName}>).*?(</{escapedPropertyName}>)";
+                var rewrittenBody = Regex.Replace(
+                    body,
+                    propertyPattern,
+                    propertyMatch => propertyMatch.Groups[1].Value
+                        + propertyValue
+                        + propertyMatch.Groups[2].Value,
+                    RegexOptions.CultureInvariant | RegexOptions.Singleline,
+                    TimeSpan.FromSeconds(1));
+                return componentMatch.Groups["open"].Value
+                    + rewrittenBody
+                    + componentMatch.Groups["close"].Value;
+            },
+            RegexOptions.CultureInvariant | RegexOptions.Singleline,
+            TimeSpan.FromSeconds(1));
     }
 
     private static void SynchronizeEditableTemplateAccountTimeSort(PrintTemplate template)
@@ -5322,6 +5405,24 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
     {
         return context.Bank.Type == BankTypes.Personal
             && IsConstructionBank(context.Bank);
+    }
+
+    private static bool IsCcbPersonalElectronic37Template(PrintRenderContext context)
+    {
+        return IsCcbPersonalPrintContext(context)
+            && string.Equals(
+                context.Template.Name,
+                "建行2026电子版37",
+                StringComparison.Ordinal);
+    }
+
+    private static bool IsCcbPersonalPaperBottomAlignedTemplate(PrintRenderContext context)
+    {
+        return IsCcbPersonalPrintContext(context)
+            && string.Equals(
+                context.Template.Name,
+                "建行个人纸质版",
+                StringComparison.Ordinal);
     }
 
     private static string ResolveCcbPersonalFallbackStampCode(

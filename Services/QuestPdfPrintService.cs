@@ -52,6 +52,254 @@ public sealed class QuestPdfPrintService : IPrintPdfService
         });
     }
 
+    public static void ExportConstructionPersonalPaper(
+        PrintRenderContext context,
+        string path,
+        string stampCode,
+        string stampBranch)
+    {
+        QuestPDF.Settings.License = LicenseType.Community;
+        var config = context.Template.Config;
+        var columns = config.Columns.Count == 7
+            ? config.Columns
+            : new List<PrintPdfColumn>
+            {
+                new() { Name = "序号", Field = nameof(FlowRecord.SequenceNum), Width = 24, FontSize = 8, FontFamily = "宋体" },
+                new() { Name = "摘要", Field = nameof(FlowRecord.ProductBrief), Width = 52, FontSize = 8, FontFamily = "宋体" },
+                new() { Name = "交易日期", Field = nameof(FlowRecord.AccountTime), Type = "Date", Width = 45.5, FontSize = 8, FontFamily = "宋体" },
+                new() { Name = "交易金额", Field = nameof(FlowRecord.TradeMoney), Type = "Money", Width = 72, FontSize = 7.6, FontFamily = "宋体" },
+                new() { Name = "账户余额", Field = nameof(FlowRecord.Balance), Type = "Money", Width = 80, FontSize = 7.6, FontFamily = "宋体" },
+                new() { Name = "交易地点/附言", Field = "[交易地点/附言]", Width = 105, FontSize = 8, FontFamily = "宋体" },
+                new() { Name = "对方账号与户名", Field = "[对方账号与户名]", Width = 130, FontSize = 8, FontFamily = "宋体" }
+            };
+        var records = context.Records.ToList();
+        var defaultFontFamily = string.IsNullOrWhiteSpace(config.FontFamily) ? "宋体" : config.FontFamily;
+        var sealPath = File.Exists(context.BankUser.SealImagePath)
+            ? context.BankUser.SealImagePath
+            : ResolveConstructionPersonalPaperAsset("建行纸质版公章.png");
+        var accountNo = FirstNotBlank(context.BankUser.AccountNo, context.BankUser.CardNo);
+        var printTime = ResolveConstructionPersonalPrintTime(context);
+
+        Document.Create(document =>
+        {
+            document.Page(page =>
+            {
+                page.Size(PageSizes.A4);
+                page.MarginLeft((float)config.MarginLeft);
+                page.MarginTop((float)config.MarginTop);
+                page.MarginRight((float)config.MarginRight);
+                page.MarginBottom((float)config.MarginBottom);
+                page.DefaultTextStyle(style => style.FontFamily(defaultFontFamily));
+
+                page.Header().Column(header =>
+                {
+                    header.Item().Height(25).PaddingRight(15).AlignCenter()
+                        .Text("中国建设银行个人活期账户全部交易明细")
+                        .FontSize(15)
+                        .Bold()
+                        .LetterSpacing(-0.05f);
+                    header.Item().Height(13);
+                    header.Item().PaddingHorizontal(14).Row(row =>
+                    {
+                        row.ConstantItem(136).Height(16).AlignMiddle()
+                            .Text($"卡号/账号:{accountNo}")
+                            .FontSize(8.5f)
+                            .FontFamily(defaultFontFamily);
+                        row.ConstantItem(140).Height(16).AlignMiddle()
+                            .Text($"客户名称:{context.BankUser.AccountName}")
+                            .FontSize(8.8f)
+                            .FontFamily(defaultFontFamily);
+                        row.ConstantItem(60).Height(16).AlignRight().AlignMiddle()
+                            .Text("币别:")
+                            .FontSize(8.5f)
+                            .FontFamily(defaultFontFamily);
+                        row.ConstantItem(40).Height(16).AlignCenter().AlignMiddle()
+                            .Text("人民币元")
+                            .FontSize(8.5f)
+                            .FontFamily(defaultFontFamily);
+                        row.ConstantItem(120).Height(16).AlignMiddle()
+                            .Text("钞汇:钞  起止日期:-")
+                            .FontSize(8.8f)
+                            .FontFamily(defaultFontFamily);
+                    });
+                    header.Item().Height(26);
+                });
+
+                page.Content().PaddingHorizontal(15).Table(table =>
+                {
+                    table.ColumnsDefinition(definition =>
+                    {
+                        foreach (var column in columns)
+                        {
+                            definition.ConstantColumn((float)column.Width);
+                        }
+                    });
+                    table.Header(header =>
+                    {
+                        foreach (var column in columns)
+                        {
+                            header.Cell()
+                                .Height(26)
+                                .Border(1)
+                                .PaddingTop(6)
+                                .PaddingBottom(2)
+                                .AlignCenter()
+                                .AlignMiddle()
+                                .Text(column.Name)
+                                .FontSize(9.5f);
+                        }
+                    });
+
+                    for (var index = 0; index < records.Count; index++)
+                    {
+                        var record = records[index];
+                        AddBodyCell(table, columns[0], (index + 1).ToString(CultureInfo.InvariantCulture), paddingRight: 0);
+                        AddBodyCell(table, columns[1], record.ProductBrief ?? string.Empty, paddingRight: 0);
+                        AddBodyCell(table, columns[2], record.AccountTime?.ToString("yyyyMMdd", CultureInfo.InvariantCulture) ?? string.Empty, paddingRight: 0);
+                        AddBodyCell(table, columns[3], record.TradeMoney?.ToString("N2", CultureInfo.InvariantCulture) ?? string.Empty, paddingRight: 5, compactMoney: true);
+                        AddBodyCell(table, columns[4], record.Balance.HasValue
+                            ? Math.Round(record.Balance.Value, 2).ToString("N2", CultureInfo.InvariantCulture)
+                            : string.Empty, paddingRight: 0, compactMoney: true);
+                        AddBodyCell(table, columns[5], ResolveConstructionPersonalLocation(record), paddingRight: 0);
+                        AddBodyCell(table, columns[6], ResolveConstructionPersonalCounterparty(record), paddingRight: 0);
+                    }
+                });
+
+                page.Footer().PaddingHorizontal(15).Column(footer =>
+                {
+                    footer.Item().Height(14).AlignMiddle()
+                        .Text($"打印时间: {printTime:yyyy-MM-dd HH:mm:ss}")
+                        .FontSize(8)
+                        .FontFamily(defaultFontFamily);
+                    footer.Item().Height(4);
+                    footer.Item().Height(14).AlignMiddle()
+                        .Text("温馨提示: 以上明细为查询周期内全量明细;本明细每笔均为真实交易发生，但不保证为连续交易，仅供客户对账使用。")
+                        .FontSize(8.4f)
+                        .FontFamily(defaultFontFamily)
+                        .LetterSpacing(0.05f);
+                    footer.Item().Height(4);
+                    footer.Item().Height(14).AlignCenter().AlignMiddle().Text(text =>
+                    {
+                        text.Span("- 第").FontSize(8).FontFamily(defaultFontFamily);
+                        text.CurrentPageNumber().FontSize(8).FontFamily(defaultFontFamily);
+                        text.Span("页/共").FontSize(8).FontFamily(defaultFontFamily);
+                        text.TotalPages().FontSize(8).FontFamily(defaultFontFamily);
+                        text.Span("页 -").FontSize(8).FontFamily(defaultFontFamily);
+                    });
+                });
+
+                if (!string.IsNullOrWhiteSpace(sealPath))
+                {
+                    page.Background().Layers(layers =>
+                    {
+                        layers.Layer()
+                            .PaddingLeft((float)config.SealLeft)
+                            .PaddingTop((float)config.SealTop)
+                            .Width((float)config.SealWidth)
+                            .Image(sealPath);
+                        layers.PrimaryLayer()
+                            .PaddingLeft((float)config.SealLeft)
+                            .PaddingTop((float)config.SealTop + 56)
+                            .Width((float)config.SealWidth)
+                            .Column(stamp =>
+                            {
+                                stamp.Item().Text(stampBranch ?? string.Empty).FontSize(9).AlignCenter().ExtraBold();
+                                stamp.Item().Height(6);
+                                stamp.Item().Text("业务专用章").FontSize(11.7f).AlignCenter().ExtraBold();
+                                stamp.Item().Height(1);
+                                stamp.Item().Text(stampCode ?? string.Empty).FontSize(8).AlignCenter().ExtraBold();
+                            });
+                    });
+                }
+            });
+        }).GeneratePdf(path);
+
+        void AddBodyCell(
+            TableDescriptor table,
+            PrintPdfColumn column,
+            string value,
+            float paddingRight,
+            bool compactMoney = false)
+        {
+            var cell = table.Cell()
+                .MinHeight((float)Math.Max(config.ColumnMinHeight, 1))
+                .Border(1)
+                .PaddingLeft(2)
+                .PaddingRight(paddingRight)
+                .AlignBottom();
+            var text = cell.Text(value ?? string.Empty)
+                .FontSize((float)(column.FontSize > 0 ? column.FontSize : config.BodyFontSize));
+            if (compactMoney)
+            {
+                text.FontFamily("Arial").LetterSpacing(-0.03f);
+            }
+            else
+            {
+                text.FontFamily(string.IsNullOrWhiteSpace(column.FontFamily)
+                    ? defaultFontFamily
+                    : column.FontFamily);
+            }
+        }
+    }
+
+    private static string ResolveConstructionPersonalLocation(FlowRecord record)
+    {
+        return FirstNotBlank(
+            record.TradePlace,
+            record["商户网点号及名称"],
+            record.NetNum);
+    }
+
+    private static string ResolveConstructionPersonalCounterparty(FlowRecord record)
+    {
+        if (record.ProductBrief is "结息" or "利息税")
+        {
+            return string.Empty;
+        }
+
+        var parts = new[] { record.OppositeAccount, record.OppositeUsername }
+            .Where(value => !string.IsNullOrWhiteSpace(value));
+        return string.Join("/", parts);
+    }
+
+    private static DateTime ResolveConstructionPersonalPrintTime(PrintRenderContext context)
+    {
+        foreach (var value in new[]
+                 {
+                     context.BankUser["打印时间"],
+                     context.BankUser["打印日期"],
+                     context.BankUser["PrintTime"]
+                 })
+        {
+            if (DateTime.TryParse(value, CultureInfo.CurrentCulture, DateTimeStyles.AllowWhiteSpaces, out var parsed)
+                || DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out parsed))
+            {
+                return parsed;
+            }
+        }
+
+        return DateTime.Now;
+    }
+
+    private static string ResolveConstructionPersonalPaperAsset(string fileName)
+    {
+        foreach (var candidate in new[]
+                 {
+                     Path.Combine(AppContext.BaseDirectory, "zhencheng-runtime", "static", "bank", fileName),
+                     Path.Combine(AppContext.BaseDirectory, "static", "bank", fileName),
+                     Path.Combine(Directory.GetCurrentDirectory(), "VendorRuntime", "Zhencheng", "static", "bank", fileName),
+                     Path.Combine(Directory.GetCurrentDirectory(), "static", "bank", fileName)
+                 })
+        {
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return string.Empty;
+    }
+
     public static void ExportIndustrialPersonalElectronicVersion8Or13(PrintRenderContext context, string path)
     {
         QuestPDF.Settings.License = LicenseType.Community;

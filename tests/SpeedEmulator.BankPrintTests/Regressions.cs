@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.IO;
+using System.Xml.Linq;
 using SpeedEmulator.Models;
 using SpeedEmulator.Services;
 
@@ -34,9 +35,10 @@ internal static partial class Program
         TestRestoredBankBindings(catalog);
         TestGuangfaMerchantMapping(catalog, []);
         TestConstructionBankCorporateSerialNumbers(catalog);
+        TestConstructionBankPersonalTemplateLayouts(catalog);
         TestSpdbTransactionNameFallback(catalog);
         TestBocomPersonalPaperFields(catalog);
-        Console.WriteLine("PASS 12 regression groups: 工行参照地区号、实际字段绑定、招行摘要导出及打印、本地空值、操作地区来源、中行交易名称、农行交易网点、全行遗漏映射、广发商户分户序号、建行对公交易流水号、浦发电子版字段映射、交行个人纸质版交易方式");
+        Console.WriteLine("PASS 13 regression groups: 工行参照地区号、实际字段绑定、招行摘要导出及打印、本地空值、操作地区来源、中行交易名称、农行交易网点、全行遗漏映射、广发商户分户序号、建行对公交易流水号、建行个人模板排版隔离、浦发电子版字段映射、交行个人纸质版交易方式");
     }
 
     private static void TestDateGeneration(List<Entry> catalog)
@@ -117,6 +119,61 @@ internal static partial class Program
         Equal("", LocalValue(context, row, new PrintPdfColumn { Name = "摘要", Field = "ProductBrief" }), "本地摘要空值");
         Equal("", LocalValue(context, row, new PrintPdfColumn { Name = "交易地点", Field = "TradePlace" }), "本地地点空值");
         Equal("", LocalValue(context, row, new PrintPdfColumn { Name = "交易摘要", Field = "ProductBrief" }), "平安不进入浦发规则");
+    }
+
+    private static void TestConstructionBankPersonalTemplateLayouts(List<Entry> catalog)
+    {
+        var electronic = catalog.Single(entry =>
+            entry.Bank.Name == "建行"
+            && entry.Template.Name == "建行2026电子版37");
+        var electronicContext = Context(electronic, Row(electronic, "distinct"));
+        var prepare = Bridge.GetMethod("PrepareStimulsoftPdfData", Static)!;
+        var normalized = (string)prepare.Invoke(null, [electronicContext, electronic.Template.PdfData])!;
+        var document = XDocument.Parse(normalized);
+        foreach (var componentName in new[]
+                 {
+                     "Text17", "Text18", "Text19", "Text20", "Text21", "Text22", "Text23"
+                 })
+        {
+            var component = document.Descendants().Single(element =>
+                element.Elements().Any(child =>
+                    child.Name.LocalName == "Name"
+                    && child.Value == componentName));
+            Equal(
+                "Bottom",
+                component.Elements().Single(child => child.Name.LocalName == "VertAlignment").Value,
+                "建行电子版37正文必须底对齐");
+            if (componentName is "Text19" or "Text20")
+            {
+                Equal(
+                    "Arial,9",
+                    component.Elements().Single(child => child.Name.LocalName == "Font").Value,
+                    "建行电子版37金额列必须使用紧凑数字字体");
+            }
+        }
+
+        var otherElectronic = catalog.First(entry =>
+            entry.Bank.Name == "建行"
+            && entry.Template.Name != electronic.Template.Name
+            && !string.IsNullOrWhiteSpace(entry.Template.PdfData));
+        var otherContext = Context(otherElectronic, Row(otherElectronic, "distinct"));
+        var normalizeLayout = Bridge.GetMethod("NormalizeCcbPersonalElectronic37BodyLayout", Static)!;
+        Equal(
+            otherElectronic.Template.PdfData,
+            (string)normalizeLayout.Invoke(null, [otherContext, otherElectronic.Template.PdfData])!,
+            "建行电子版37排版补丁不能影响其它电子模板");
+
+        var paper = catalog.Single(entry =>
+            entry.Bank.Name == "建行"
+            && entry.Template.Name == "建行个人纸质版");
+        var paper2 = catalog.Single(entry =>
+            entry.Bank.Name == "建行"
+            && entry.Template.Name == "建行个人纸质版2");
+        var isDedicatedPaper = Bridge.GetMethod("IsCcbPersonalPaperBottomAlignedTemplate", Static)!;
+        if (!(bool)isDedicatedPaper.Invoke(null, [Context(paper, Row(paper, "distinct"))])!)
+            throw new InvalidOperationException("建行个人纸质版未进入专用底对齐渲染器");
+        if ((bool)isDedicatedPaper.Invoke(null, [Context(paper2, Row(paper2, "distinct"))])!)
+            throw new InvalidOperationException("建行个人纸质版专用渲染器误命中其它纸质模板");
     }
 
     private static void TestOperationArea(List<Entry> catalog)
