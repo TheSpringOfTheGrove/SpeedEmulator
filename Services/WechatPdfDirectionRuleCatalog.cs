@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace SpeedEmulator.Services;
 
@@ -22,6 +23,7 @@ internal static class WechatPdfDirectionRuleCatalog
         {
             return new WechatPdfDirectionRuleSet(
                 new Dictionary<string, string>(StringComparer.Ordinal),
+                [],
                 $"缺少微信 PDF 交易方向配置文件 Data\\{FileName}。");
         }
 
@@ -33,10 +35,12 @@ internal static class WechatPdfDirectionRuleCatalog
             {
                 return new WechatPdfDirectionRuleSet(
                     new Dictionary<string, string>(StringComparer.Ordinal),
+                    [],
                     $"微信 PDF 交易方向配置文件 Data\\{FileName} 没有有效规则。");
             }
 
             var rules = new Dictionary<string, string>(StringComparer.Ordinal);
+            var patternRules = new List<WechatPdfDirectionPatternRule>();
             var errors = new List<string>();
             foreach (var rule in document.Rules)
             {
@@ -58,15 +62,38 @@ internal static class WechatPdfDirectionRuleCatalog
                 rules[tradeType] = direction;
             }
 
+            foreach (var rule in document.PatternRules)
+            {
+                var pattern = rule.Pattern?.Trim() ?? string.Empty;
+                var direction = rule.Direction?.Trim() ?? string.Empty;
+                if (pattern.Length == 0 || direction is not ("收入" or "支出"))
+                {
+                    errors.Add($"交易类型模式“{rule.Pattern}”的方向必须是“收入”或“支出”");
+                    continue;
+                }
+
+                try
+                {
+                    patternRules.Add(new WechatPdfDirectionPatternRule(
+                        new Regex(pattern, RegexOptions.CultureInvariant),
+                        direction));
+                }
+                catch (ArgumentException ex)
+                {
+                    errors.Add($"交易类型模式“{rule.Pattern}”无效：{ex.Message}");
+                }
+            }
+
             var errorMessage = errors.Count == 0
                 ? null
                 : $"微信 PDF 交易方向配置无效：{string.Join("；", errors)}。";
-            return new WechatPdfDirectionRuleSet(rules, errorMessage);
+            return new WechatPdfDirectionRuleSet(rules, patternRules, errorMessage);
         }
         catch (Exception ex)
         {
             return new WechatPdfDirectionRuleSet(
                 new Dictionary<string, string>(StringComparer.Ordinal),
+                [],
                 $"读取微信 PDF 交易方向配置 Data\\{FileName} 失败：{ex.Message}");
         }
     }
@@ -87,6 +114,8 @@ internal static class WechatPdfDirectionRuleCatalog
         public int Version { get; init; }
 
         public List<WechatPdfDirectionRule> Rules { get; init; } = [];
+
+        public List<WechatPdfDirectionPatternRuleDocument> PatternRules { get; init; } = [];
     }
 
     private sealed class WechatPdfDirectionRule
@@ -95,16 +124,42 @@ internal static class WechatPdfDirectionRuleCatalog
 
         public string Direction { get; init; } = string.Empty;
     }
+
+    private sealed class WechatPdfDirectionPatternRuleDocument
+    {
+        public string Pattern { get; init; } = string.Empty;
+
+        public string Direction { get; init; } = string.Empty;
+    }
 }
+
+internal sealed record WechatPdfDirectionPatternRule(Regex Pattern, string Direction);
 
 internal sealed class WechatPdfDirectionRuleSet(
     IReadOnlyDictionary<string, string> rules,
+    IReadOnlyList<WechatPdfDirectionPatternRule> patternRules,
     string? errorMessage)
 {
     public string? ErrorMessage { get; } = errorMessage;
 
     public bool TryResolve(string tradeType, out string direction)
     {
-        return rules.TryGetValue(WechatPdfDirectionRuleCatalog.NormalizeTradeType(tradeType), out direction!);
+        var normalizedTradeType = WechatPdfDirectionRuleCatalog.NormalizeTradeType(tradeType);
+        if (rules.TryGetValue(normalizedTradeType, out direction!))
+        {
+            return true;
+        }
+
+        foreach (var rule in patternRules)
+        {
+            if (rule.Pattern.IsMatch(normalizedTradeType))
+            {
+                direction = rule.Direction;
+                return true;
+            }
+        }
+
+        direction = string.Empty;
+        return false;
     }
 }

@@ -8,6 +8,7 @@ internal static partial class Program
     private static void TestWechatPersonalStatementFields(List<Entry> catalog)
     {
         TestWechatMerchantOrderColumnBoundaries();
+        TestWechatPdfDirectionRules();
 
         var entries = catalog
             .Where(entry => entry.Bank.Name == "微信"
@@ -44,6 +45,37 @@ internal static partial class Program
         }
 
         Console.WriteLine($"PASS 微信个人版交易类型与收支其他分列：{entries.Length} 个模板。");
+    }
+
+    private static void TestWechatPdfDirectionRules()
+    {
+        var catalogType = typeof(PdfImportService).Assembly.GetType("SpeedEmulator.Services.WechatPdfDirectionRuleCatalog")
+            ?? throw new Exception("缺少微信 PDF 方向规则目录");
+        var rules = catalogType.GetMethod("Load", BindingFlags.Static | BindingFlags.Public)!.Invoke(null, null)
+            ?? throw new Exception("微信 PDF 方向规则加载失败");
+        var tryResolve = rules.GetType().GetMethod("TryResolve", BindingFlags.Instance | BindingFlags.Public)
+            ?? throw new Exception("缺少微信 PDF 方向匹配方法");
+
+        void Verify(string tradeType, string? expectedDirection)
+        {
+            var arguments = new object?[] { tradeType, null };
+            var matched = (bool)tryResolve.Invoke(rules, arguments)!;
+            if (matched != (expectedDirection is not null)
+                || (matched && !string.Equals(arguments[1]?.ToString(), expectedDirection, StringComparison.Ordinal)))
+            {
+                throw new Exception($"微信 PDF 交易类型“{tradeType}”方向异常：实际={arguments[1] ?? "未匹配"}，预期={expectedDirection ?? "手动确认"}");
+            }
+        }
+
+        Verify("转入零钱通-来自广西农商联合银行(1676)", "收入");
+        Verify("转入零钱通-来自工商银行(9339)", "收入");
+        Verify("零钱通转出-到国民村镇银行(5938)", "支出");
+        Verify("转入零钱通-来自零钱", "支出");
+        Verify("零钱通转出-到零钱", "收入");
+        Verify("经营账户充值", null);
+        Verify("转入零钱通-来自工资账户", null);
+
+        Console.WriteLine("PASS 微信 PDF 银行卡零钱通方向规则，经营账户充值继续手动确认。");
     }
 
     private static void TestWechatMerchantOrderColumnBoundaries()
