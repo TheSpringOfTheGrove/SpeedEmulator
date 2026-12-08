@@ -226,19 +226,17 @@ public sealed class QuestPdfPrintService : IPrintPdfService
                 .Border(1)
                 .PaddingLeft(2)
                 .PaddingRight(paddingRight)
+                .PaddingBottom(2)
                 .AlignBottom();
-            var text = cell.Text(value ?? string.Empty)
-                .FontSize((float)(column.FontSize > 0 ? column.FontSize : config.BodyFontSize));
-            if (compactMoney)
-            {
-                text.FontFamily("Arial").LetterSpacing(-0.03f);
-            }
-            else
-            {
-                text.FontFamily(string.IsNullOrWhiteSpace(column.FontFamily)
-                    ? defaultFontFamily
-                    : column.FontFamily);
-            }
+            cell.Text(value ?? string.Empty)
+                .FontSize(compactMoney
+                    ? 9f
+                    : (float)(column.FontSize > 0 ? column.FontSize : config.BodyFontSize))
+                .FontFamily(compactMoney
+                    ? "Times New Roman"
+                    : string.IsNullOrWhiteSpace(column.FontFamily)
+                        ? defaultFontFamily
+                        : column.FontFamily);
         }
     }
 

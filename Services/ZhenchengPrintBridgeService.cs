@@ -4954,6 +4954,11 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
                 componentName,
                 "VertAlignment",
                 "Bottom");
+            pdfData = RewriteStimulsoftComponentProperty(
+                pdfData,
+                componentName,
+                "Margins",
+                "2,0,0,1");
         }
 
         foreach (var componentName in new[] { "Text19", "Text20" })
@@ -4962,7 +4967,7 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
                 pdfData,
                 componentName,
                 "Font",
-                "Arial,9");
+                "Times New Roman,9");
         }
 
         return pdfData;

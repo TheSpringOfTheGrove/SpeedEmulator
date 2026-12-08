@@ -129,6 +129,7 @@ internal static partial class Program
         var electronicContext = Context(electronic, Row(electronic, "distinct"));
         var prepare = Bridge.GetMethod("PrepareStimulsoftPdfData", Static)!;
         var normalized = (string)prepare.Invoke(null, [electronicContext, electronic.Template.PdfData])!;
+        var sourceDocument = XDocument.Parse(electronic.Template.PdfData);
         var document = XDocument.Parse(normalized);
         foreach (var componentName in new[]
                  {
@@ -143,13 +144,21 @@ internal static partial class Program
                 "Bottom",
                 component.Elements().Single(child => child.Name.LocalName == "VertAlignment").Value,
                 "建行电子版37正文必须底对齐");
-            if (componentName is "Text19" or "Text20")
-            {
-                Equal(
-                    "Arial,9",
-                    component.Elements().Single(child => child.Name.LocalName == "Font").Value,
-                    "建行电子版37金额列必须使用紧凑数字字体");
-            }
+            Equal(
+                "2,0,0,1",
+                component.Elements().Single(child => child.Name.LocalName == "Margins").Value,
+                "建行电子版37正文底对齐时必须保留底部间距");
+            var sourceComponent = sourceDocument.Descendants().Single(element =>
+                element.Elements().Any(child =>
+                    child.Name.LocalName == "Name"
+                    && child.Value == componentName));
+            var expectedFont = componentName is "Text19" or "Text20"
+                ? "Times New Roman,9"
+                : sourceComponent.Elements().Single(child => child.Name.LocalName == "Font").Value;
+            Equal(
+                expectedFont,
+                component.Elements().Single(child => child.Name.LocalName == "Font").Value,
+                "建行电子版37正文必须保留模板字重，金额列使用紧凑衬线数字字体");
         }
 
         var otherElectronic = catalog.First(entry =>
