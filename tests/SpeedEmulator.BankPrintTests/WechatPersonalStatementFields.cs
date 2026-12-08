@@ -72,10 +72,11 @@ internal static partial class Program
         Verify("零钱通转出-到国民村镇银行(5938)", "支出");
         Verify("转入零钱通-来自零钱", "支出");
         Verify("零钱通转出-到零钱", "收入");
-        Verify("经营账户充值", null);
+        Verify("经营账户充值", "收入");
+        Verify("经 营 账 户 充 值", "收入");
         Verify("转入零钱通-来自工资账户", null);
 
-        Console.WriteLine("PASS 微信 PDF 银行卡零钱通方向规则，经营账户充值继续手动确认。");
+        Console.WriteLine("PASS 微信 PDF 银行卡零钱通及经营账户充值方向规则。");
     }
 
     private static void TestWechatMerchantOrderColumnBoundaries()

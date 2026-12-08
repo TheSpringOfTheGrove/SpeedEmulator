@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "rules": [
     {
       "tradeType": "零钱提现",
@@ -16,6 +16,10 @@
     {
       "tradeType": "经营账户提现",
       "direction": "支出"
+    },
+    {
+      "tradeType": "经营账户充值",
+      "direction": "收入"
     },
     {
       "tradeType": "转入零钱通-来自零钱",
