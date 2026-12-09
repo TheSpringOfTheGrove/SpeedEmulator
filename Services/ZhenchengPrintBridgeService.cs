@@ -8664,7 +8664,15 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
             ReadStringProperty(target, nameof(FlowRecord.SubAccountNum), string.Empty),
             oppositeAccount);
 
-        var paperSubrowDetail = NormalizeSingleLinePrintText(longDetail ?? string.Empty);
+        var paperSubrowDetail = NormalizeSingleLinePrintText(FirstNotBlank(
+            source.Remark,
+            GetValue(values, nameof(FlowRecord.Remark)),
+            source.TradeExplain,
+            GetValue(values, nameof(FlowRecord.TradeExplain)),
+            longDetail));
+        var routeCounterpartyThroughDetail = ShouldRouteAgriculturalPaperCounterpartyThroughDetail(
+            context,
+            oppositeUsername);
         if (!string.IsNullOrWhiteSpace(oppositeUsername))
         {
             var printableOppositeUsername = ShouldPreserveFullAgriculturalPaperCounterpartyName(context)
@@ -8691,6 +8699,40 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
         }
 
         RestoreAgriculturalPaperMainRowRemark(source, values, target);
+        if (IsAgriculturalPersonalBasePaperTemplate(context))
+        {
+            ClearAgriculturalPaperDuplicateCounterpartyFields(target, oppositeUsername);
+        }
+
+        if (routeCounterpartyThroughDetail)
+        {
+            // The original base paper template gives the counterparty-name component
+            // only 48pt and suppresses the entire value when it cannot fit.  Its
+            // following detail component spans the remaining secondary row.  The base
+            // template can also render short names twice when the same merchant is
+            // exposed through its secondary aliases, so use that one component as the
+            // single source for every base-template counterparty name.  This keeps the
+            // full name and original postscript visible without changing variants 2-10.
+            ClearStringProperties(
+                target,
+                nameof(FlowRecord.OppositeUsername),
+                "OppositeUserName",
+                "OppositeName",
+                "CounterpartyName");
+            var printablePaperSubrowDetail = AgriculturalPaperDetailContainsCounterparty(
+                    paperSubrowDetail,
+                    oppositeUsername)
+                ? paperSubrowDetail
+                : string.Join(
+                    " ",
+                    new[] { oppositeUsername, paperSubrowDetail }
+                        .Where(text => !string.IsNullOrWhiteSpace(text))
+                        .Distinct(StringComparer.Ordinal));
+            Set(
+                target,
+                nameof(FlowRecord.Remark),
+                printablePaperSubrowDetail);
+        }
 
         ClearAgriculturalPaperNarrowDetailFields(target);
         ClearAgriculturalPaperUnsafeLongTextFields(target, longDetail ?? string.Empty);
@@ -9026,6 +9068,75 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
         }
     }
 
+    private static void ClearAgriculturalPaperDuplicateCounterpartyFields(
+        object target,
+        string oppositeUsername)
+    {
+        var normalizedCounterparty = NormalizeSingleLinePrintText(oppositeUsername);
+        if (string.IsNullOrWhiteSpace(normalizedCounterparty))
+        {
+            return;
+        }
+
+        foreach (var propertyName in new[]
+                 {
+                     nameof(FlowRecord.Remark),
+                     nameof(FlowRecord.TradeExplain),
+                     nameof(FlowRecord.Usage),
+                     nameof(FlowRecord.MerchantName),
+                     nameof(FlowRecord.OppositeBank),
+                     "RemarkText",
+                     "Postscript",
+                     "AdditionalInfo",
+                     "AttachedInfo",
+                     "AppendInfo",
+                     "MerchantOrderNo",
+                     "MerchantOrderNum",
+                     "MerchantNo"
+                 })
+        {
+            var current = NormalizeSingleLinePrintText(
+                ReadStringProperty(target, propertyName, string.Empty));
+            if (string.Equals(current, normalizedCounterparty, StringComparison.Ordinal))
+            {
+                Set(target, propertyName, string.Empty);
+            }
+        }
+    }
+
+    private static bool AgriculturalPaperDetailContainsCounterparty(
+        string detail,
+        string oppositeUsername)
+    {
+        var normalizedDetail = NormalizeSingleLinePrintText(detail);
+        var normalizedCounterparty = NormalizeSingleLinePrintText(oppositeUsername);
+        if (string.IsNullOrWhiteSpace(normalizedDetail)
+            || string.IsNullOrWhiteSpace(normalizedCounterparty))
+        {
+            return false;
+        }
+
+        if (normalizedDetail.Contains(normalizedCounterparty, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        const int minimumSuffixLength = 5;
+        for (var length = Math.Min(normalizedCounterparty.Length, 12);
+             length >= minimumSuffixLength;
+             length--)
+        {
+            var suffix = normalizedCounterparty[^length..];
+            if (suffix.Any(character => character >= '\u2E80')
+                && normalizedDetail.Contains(suffix, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static void ClearAgriculturalPaperUnsafeLongTextFields(object target, params string[] unsafeTexts)
     {
         var normalizedUnsafeTexts = unsafeTexts
@@ -9140,7 +9251,21 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
     private static bool ShouldPreserveFullAgriculturalPaperCounterpartyName(PrintRenderContext context)
     {
         return IsAgriculturalBankPersonalPaperTemplate(context)
-            && context.Template.Name is "农行个人纸质版7" or "农行个人纸质版8" or "农行个人纸质版10";
+            && context.Template.Name is "农行个人纸质版" or "农行个人纸质版7" or "农行个人纸质版8" or "农行个人纸质版10";
+    }
+
+    private static bool ShouldRouteAgriculturalPaperCounterpartyThroughDetail(
+        PrintRenderContext context,
+        string oppositeUsername)
+    {
+        return IsAgriculturalPersonalBasePaperTemplate(context)
+            && !string.IsNullOrWhiteSpace(oppositeUsername);
+    }
+
+    private static bool IsAgriculturalPersonalBasePaperTemplate(PrintRenderContext context)
+    {
+        return string.Equals(context.Template.Name, "农行个人纸质版", StringComparison.Ordinal)
+            && IsAgriculturalBankPersonalPaperTemplate(context);
     }
 
     private static bool IsAgriculturalBankPersonalElectronicTemplate(PrintRenderContext context)

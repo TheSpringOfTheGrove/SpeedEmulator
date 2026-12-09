@@ -5,6 +5,9 @@ using SpeedEmulator.Services;
 
 internal static partial class Program
 {
+    private const string AgriculturalQrCounterpartyName = "扫一扫二维码付款";
+    private const string AgriculturalQrReference = "NA2025120915374031263937264425584";
+
     private static bool IsAgriculturalPaperEntry(Entry entry) => entry.Bank.Name == "农行"
         && entry.Bank.Type == BankTypes.Personal && entry.Template.Name.Contains("纸质版", StringComparison.Ordinal);
 
@@ -86,11 +89,57 @@ internal static partial class Program
 
             var target = Convert(Context(entry, row), "VendorBridge")[0]!;
             Equal(row.OppositeAccount, Value(target, nameof(FlowRecord.OppositeAccount)), entry.Template.Name + "/对方账号不补空格");
-            Equal(row.OppositeUsername, Value(target, nameof(FlowRecord.OppositeUsername)), entry.Template.Name + "/对方户名不补空格");
-            count++;
+            Equal(
+                entry.Template.Name == "农行个人纸质版" ? string.Empty : row.OppositeUsername,
+                Value(target, nameof(FlowRecord.OppositeUsername)),
+                entry.Template.Name + "/对方户名不补空格");
+            if (entry.Template.Name == "农行个人纸质版")
+            {
+                Equal("测试商户 测试附言", Value(target, nameof(FlowRecord.Remark)), entry.Template.Name + "/对方户名仅进入副行宽栏");
+            }
+            count += entry.Template.Name == "农行个人纸质版" ? 2 : 1;
         }
 
-        const string longCounterpartyName = "淘鲜达网络科技有限公司";
+        const string longCounterpartyName = "中电建安徽长九新材料股份有限公司";
+        var basePaperTemplate = catalog.Single(entry => entry.Bank.Name == "农行" && entry.Template.Name == "农行个人纸质版");
+        var basePaperRow = AgriculturalOutletRow(1, "139999");
+        basePaperRow.OppositeUsername = longCounterpartyName;
+        foreach (var exporter in new[] { "VendorBridge", "DefaultQuestPdfExporter", "DefaultStimulsoftExporter" })
+        {
+            var target = Convert(Context(basePaperTemplate, basePaperRow), exporter)[0]!;
+            Equal(string.Empty, Value(target, nameof(FlowRecord.OppositeUsername)), "农行个人纸质版/超长户名不重复进入窄栏/" + exporter);
+            Equal(longCounterpartyName + " 测试附言", Value(target, nameof(FlowRecord.Remark)), "农行个人纸质版/完整户名转入副行宽栏/" + exporter);
+            count += 2;
+        }
+
+        foreach (var duplicateName in new[] { "长旺零食超市", "大润发（池州店）", "小红庙超市（香悦广场店）" })
+        foreach (var exporter in new[] { "VendorBridge", "DefaultQuestPdfExporter", "DefaultStimulsoftExporter" })
+        {
+            var printedDuplicateName = duplicateName.Replace('（', '(').Replace('）', ')');
+            var merchantReference = "NA20251222" + printedDuplicateName;
+            var row = AgriculturalOutletRow(1, "139999");
+            row.OppositeUsername = duplicateName;
+            row.MerchantName = duplicateName;
+            row.Remark = merchantReference;
+            var target = Convert(Context(basePaperTemplate, row), exporter)[0]!;
+            Equal(string.Empty, Value(target, nameof(FlowRecord.OppositeUsername)), "农行个人纸质版/户名不重复进入模板窄栏/" + exporter);
+            Equal(string.Empty, Value(target, nameof(FlowRecord.MerchantName)), "农行个人纸质版/商户名别名不重复打印/" + exporter);
+            Equal(merchantReference, Value(target, nameof(FlowRecord.Remark)), "农行个人纸质版/已含商户名的附言保持真诚原顺序/" + exporter);
+            count += 3;
+        }
+
+        foreach (var exporter in new[] { "VendorBridge", "DefaultQuestPdfExporter", "DefaultStimulsoftExporter" })
+        {
+            var row = AgriculturalOutletRow(1, "139999");
+            row.OppositeUsername = AgriculturalQrCounterpartyName;
+            row.MerchantName = AgriculturalQrCounterpartyName;
+            row.Remark = AgriculturalQrReference + "二维码付款";
+            var target = Convert(Context(basePaperTemplate, row), exporter)[0]!;
+            Equal(string.Empty, Value(target, nameof(FlowRecord.OppositeUsername)), "农行个人纸质版/二维码户名不进入模板窄栏/" + exporter);
+            Equal(AgriculturalQrReference + "二维码付款", Value(target, nameof(FlowRecord.Remark)), "农行个人纸质版/二维码附言保持真诚原顺序/" + exporter);
+            count += 2;
+        }
+
         foreach (var templateName in new[] { "农行个人纸质版7", "农行个人纸质版8", "农行个人纸质版10" })
         {
             var fullNameTemplate = catalog.Single(entry => entry.Bank.Name == "农行" && entry.Template.Name == templateName);
@@ -112,7 +161,7 @@ internal static partial class Program
         foreach (var exporter in new[] { "VendorBridge", "DefaultQuestPdfExporter", "DefaultStimulsoftExporter" })
         {
             Equal(
-                "淘鲜达网络科",
+                "中电建安徽长",
                 Value(Convert(Context(otherAgriculturalPaper, otherAgriculturalRow), exporter)[0]!, nameof(FlowRecord.OppositeUsername)),
                 "农行其他纸质版保持原有户名限制/" + exporter);
             count++;
@@ -126,7 +175,7 @@ internal static partial class Program
             Equal(
                 longCounterpartyName,
                 Value(Convert(Context(otherBankPaper, otherBankRow), exporter)[0]!, nameof(FlowRecord.OppositeUsername)),
-                "其他银行模板不受农行纸质版7、8和10修复影响/" + exporter);
+                "其他银行模板不受农行纸质版、7、8和10修复影响/" + exporter);
             count++;
         }
 
@@ -142,12 +191,30 @@ internal static partial class Program
         {
             var records = Enumerable.Range(1, 34).Select(index => AgriculturalOutletRow(index,
                 index % 3 == 0 ? "" : (index % 2 == 0 ? $"00{index:0000}" : $"13{index:0000}"), index % 2 == 0)).ToArray();
-            if (entry.Template.Name is "农行个人纸质版7" or "农行个人纸质版8" or "农行个人纸质版10")
+            if (entry.Template.Name is "农行个人纸质版" or "农行个人纸质版7" or "农行个人纸质版8" or "农行个人纸质版10")
             {
                 records[0].ProductBrief = "支付宝";
                 records[0].OppositeAccount = "215500690";
-                records[0].OppositeUsername = "淘鲜达网络科技有限公司";
-                records[0].Remark = entry.Template.Name + "完整户名验证";
+                records[0].OppositeUsername = "中电建安徽长九新材料股份有限公司";
+                records[0].Remark = "工资";
+            }
+            if (entry.Template.Name == "农行个人纸质版")
+            {
+                var duplicateNames = new[] { "长旺零食超市", "大润发（池州店）", "小红庙超市（香悦广场店）" };
+                for (var index = 0; index < duplicateNames.Length; index++)
+                {
+                    var row = records[index + 1];
+                    row.OppositeAccount = "215500690";
+                    row.OppositeUsername = duplicateNames[index];
+                    row.MerchantName = duplicateNames[index];
+                    row.Remark = "NA2026030" + (index + 2)
+                        + duplicateNames[index].Replace('（', '(').Replace('）', ')');
+                }
+
+                records[4].OppositeAccount = "2433000133";
+                records[4].OppositeUsername = AgriculturalQrCounterpartyName;
+                records[4].MerchantName = AgriculturalQrCounterpartyName;
+                records[4].Remark = AgriculturalQrReference + "二维码付款";
             }
             var first = Context(entry, records[0]);
             first.BankUser.AccountName = "测试勿作凭证";
@@ -166,9 +233,25 @@ internal static partial class Program
                 if (!text.Contains(row.TradePlace)) throw new Exception(entry.Template.Name + "/PDF缺失交易地点 " + row.TradePlace);
             foreach (var forbidden in new[] { "888888", "777777", "666666" })
                 if (text.Contains(forbidden)) throw new Exception(entry.Template.Name + "/PDF网点借用了其他字段 " + forbidden);
-            if ((entry.Template.Name is "农行个人纸质版7" or "农行个人纸质版8" or "农行个人纸质版10")
-                && !text.Contains("淘鲜达网络科技有限公司"))
+            if ((entry.Template.Name is "农行个人纸质版" or "农行个人纸质版7" or "农行个人纸质版8" or "农行个人纸质版10")
+                && !text.Contains("中电建安徽长九新材料股份有限公司"))
                 throw new Exception(entry.Template.Name + "/PDF仍截断完整对方户名");
+            if (entry.Template.Name == "农行个人纸质版"
+                && text.Split("中电建安徽长九新材料股份有限公司", StringSplitOptions.None).Length - 1 != 1)
+                throw new Exception(entry.Template.Name + "/PDF完整对方户名出现次数不是一次");
+            if (entry.Template.Name == "农行个人纸质版")
+            {
+                foreach (var duplicateName in new[] { "长旺零食超市", "大润发（池州店）", "小红庙超市（香悦广场店）" })
+                {
+                    var printedDuplicateName = duplicateName.Replace('（', '(').Replace('）', ')');
+                    if (text.Split(printedDuplicateName, StringSplitOptions.None).Length - 1 != 1)
+                        throw new Exception(entry.Template.Name + "/PDF商户名出现次数不是一次: " + duplicateName);
+                }
+                if (text.Split("二维码付款", StringSplitOptions.None).Length - 1 != 1)
+                    throw new Exception(entry.Template.Name + "/PDF二维码付款短语仍重复");
+                if (!text.Contains(AgriculturalQrReference, StringComparison.Ordinal))
+                    throw new Exception(entry.Template.Name + "/PDF二维码付款附言编号丢失");
+            }
             if (pdf.NumberOfPages < 2) throw new Exception(entry.Template.Name + "/未覆盖分页");
             report.Add(new { Template = entry.Template.Name, Path = path, Pages = pdf.NumberOfPages,
                 Rows = records.Select(row => new { Date = row.AccountTime!.Value.ToString("yyyyMMdd"), Place = row.TradePlace }).ToArray() });
