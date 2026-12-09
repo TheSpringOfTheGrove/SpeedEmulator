@@ -58,8 +58,7 @@ public sealed partial class FlowAutoGenerator
         var draft = new List<FlowRecord>(); var state = new NativeScheduleState(); var usage = new Dictionary<DateTime, int>();
         foreach (var rule in request.ConstItems.Where(rule => rule.IsCheck && !string.IsNullOrWhiteSpace(rule.FixDay)))
         {
-            var calendarRule = rule.Clone(); calendarRule.TradeHoliday = true; calendarRule.TradeWeekend = true;
-            foreach (var day in ResolveNativeFixedOccurrences(calendarRule, start, end, random, state, usage))
+            foreach (var day in ResolveNativeFixedOccurrences(rule, start, end, random, state, usage))
             {
                 if (!TrySampleReferenceNaturalRangeAmount(rule, double.MaxValue, random, out var amount)) continue;
                 AddReferenceNaturalRecord(request, rule, day, amount, random, draft, state);

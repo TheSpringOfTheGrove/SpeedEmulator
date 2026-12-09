@@ -2,14 +2,14 @@ using SpeedEmulator.Models;
 
 namespace SpeedEmulator.Services;
 
-/// <summary>Shared opt-in calendar for ordinary reference transactions at every bank.</summary>
+/// <summary>Shared opt-in calendar for reference and fixed-date transactions at every bank.</summary>
 public static class FlowGenerationCalendar
 {
     public static bool IsDateAllowed(DateTime date, FlowRuleBase? rule)
     {
-        // Fixed-date additions and dates without a reference source do not use
-        // the reference checkboxes. Null checkbox values display as unchecked.
-        if (rule is null || rule is GenerateConstRule) return true;
+        // Null checkbox values display as unchecked. Fixed projects use the
+        // same permissions; their scheduler rolls excluded planned days forward.
+        if (rule is null) return true;
         if (rule.TradeWeekend != true && date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
             return false;
         return rule.TradeHoliday == true || !IsHoliday(date);
@@ -27,7 +27,10 @@ public static class FlowGenerationCalendar
     {
         [2024] = CreateYear(2024, "01-01", "02-10:02-17", "04-04:04-06", "05-01:05-05", "06-08:06-10", "09-15:09-17", "10-01:10-07"),
         [2025] = CreateYear(2025, "01-01", "01-28:02-04", "04-04:04-06", "05-01:05-05", "05-31:06-02", "10-01:10-08"),
-        [2026] = CreateYear(2026, "01-01:01-03", "02-15:02-23", "04-04:04-06", "05-01:05-05", "06-19:06-21", "09-25:09-27", "10-01:10-07")
+        [2026] = CreateYear(2026, "01-01:01-03", "02-15:02-23", "04-04:04-06", "05-01:05-05", "06-19:06-21", "09-25:09-27", "10-01:10-07"),
+        // 国办发明电〔2026〕10号：
+        // https://www.forestry.gov.cn/lyj/1/szxx/20261105/695102.html
+        [2027] = CreateYear(2027, "01-01:01-03", "02-05:02-13", "04-03:04-05", "05-01:05-05", "06-09", "09-15", "10-01:10-07")
     };
 
     private static HashSet<DateOnly> CreateYear(int year, params string[] ranges)

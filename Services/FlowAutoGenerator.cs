@@ -14093,6 +14093,32 @@ public sealed partial class FlowAutoGenerator
         NativeScheduleState scheduleState,
         IReadOnlyDictionary<DateTime, int> plannedDayUsage)
     {
+        // Plan the configured occurrences first, then apply calendar permissions.
+        // Keep duplicates: several planned days may roll onto the same workday.
+        // The statement end remains a hard boundary, including cross-month rolls.
+        return ResolveNativePlannedFixedOccurrences(CreateFixedSchedulePlanningRule(rule), start, end, random, scheduleState, plannedDayUsage)
+            .Select(day => NormalizeNativeFixedDay(day, rule, end))
+            .Where(day => day >= start.Date && day <= end.Date)
+            .ToArray();
+    }
+
+    private static GenerateConstRule CreateFixedSchedulePlanningRule(GenerateConstRule rule)
+    {
+        // These flags affect the tentative plan only; the source rule remains
+        // unchanged and decides the effective execution date above.
+        var planningRule = rule.Clone();
+        planningRule.TradeHoliday = planningRule.TradeWeekend = true;
+        return planningRule;
+    }
+
+    private static IReadOnlyList<DateTime> ResolveNativePlannedFixedOccurrences(
+        GenerateConstRule rule,
+        DateTime start,
+        DateTime end,
+        Random random,
+        NativeScheduleState scheduleState,
+        IReadOnlyDictionary<DateTime, int> plannedDayUsage)
+    {
         var repeatCount = GetNativeRepeatCount(rule.ReCnt, random);
         var mode = ResolveFixedRuleScheduleMode(rule.FixDay);
         switch (mode)
@@ -14150,15 +14176,9 @@ public sealed partial class FlowAutoGenerator
                 var result = new List<DateTime>();
                 foreach (var day in ResolveFixedDays(rule, start, end))
                 {
-                    var normalizedDay = NormalizeNativeFixedDay(day, rule, end);
-                    if (normalizedDay < start.Date || normalizedDay > end.Date)
-                    {
-                        continue;
-                    }
-
                     for (var index = 0; index < repeatCount; index++)
                     {
-                        result.Add(normalizedDay.Date);
+                        result.Add(day.Date);
                     }
                 }
 
@@ -15290,6 +15310,8 @@ public sealed partial class FlowAutoGenerator
             var repeatCount = Math.Max(1, ParseInt(rule.ReCnt) ?? 1);
             foreach (var day in ResolveFixedDays(rule, start, end))
             {
+                var effectiveDay = NormalizeNativeFixedDay(day, rule, end);
+                if (effectiveDay < start.Date || effectiveDay > end.Date) continue;
                 for (var index = 0; index < repeatCount; index++)
                 {
                     var amount = CreateSignedAmount(rule, random);
@@ -15302,7 +15324,7 @@ public sealed partial class FlowAutoGenerator
                         request,
                         rule,
                         request.Bank.ConstColumns,
-                        PickTime(day.Date, day.Date.AddDays(1).AddTicks(-1), rule, random).AddMinutes(index),
+                        PickTime(effectiveDay, effectiveDay.AddDays(1).AddTicks(-1), rule, random).AddMinutes(index),
                         amount));
                 }
             }

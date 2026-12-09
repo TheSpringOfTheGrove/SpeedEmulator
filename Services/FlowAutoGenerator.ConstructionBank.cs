@@ -116,7 +116,8 @@ public sealed partial class FlowAutoGenerator
             var option = FixedDateRuleParser.Parse(rule.FixDay);
             if (!option.IsValid) throw new InvalidOperationException($"建行固定日期项目第{rule.Index}行日期格式无效。");
             var repeat = GetNativeRepeatCount(rule.ReCnt, random);
-            // Fixed-date additions deliberately ignore both reference date checkboxes.
+            // Preserve the planned occurrence count, then roll excluded dates
+            // forward under the original rule's calendar permissions.
             if (option.Kind == FixedDateRuleKind.FixedDay)
             {
                 foreach (var month in EnumerateMonths(start, end))
@@ -124,13 +125,19 @@ public sealed partial class FlowAutoGenerator
                     var date = new DateTime(month.Start.Year, month.Start.Month,
                         Math.Min(option.StartDay, DateTime.DaysInMonth(month.Start.Year, month.Start.Month)));
                     if (date < start.Date || date > end.Date) continue;
+                    date = NormalizeNativeFixedDay(date, rule, end);
+                    if (date > end.Date) continue;
                     for (var i = 0; i < repeat; i++) plan.Windows.Add(new CcbWindow(date, NormalizeEndDate(date), true));
                 }
             }
             else if (option.Kind == FixedDateRuleKind.Daily)
             {
                 foreach (var date in EnumerateDates(start.Date, end.Date))
-                for (var i = 0; i < repeat; i++) plan.Windows.Add(new CcbWindow(date, NormalizeEndDate(date), true));
+                {
+                    var effectiveDay = NormalizeNativeFixedDay(date, rule, end);
+                    if (effectiveDay > end.Date) continue;
+                    for (var i = 0; i < repeat; i++) plan.Windows.Add(new CcbWindow(effectiveDay, NormalizeEndDate(effectiveDay), true));
+                }
             }
             else
             {
@@ -147,11 +154,18 @@ public sealed partial class FlowAutoGenerator
                         to = new[] { to, NormalizeEndDate(new DateTime(to.Year, to.Month, Math.Min(option.EndDay, days))) }.Min();
                         if (from > to) continue;
                     }
-                    var dates = GetCcbDates(rule, from, to);
+                    var dates = GetCcbDates(CreateFixedSchedulePlanningRule(rule), from, to);
                     if (dates.Count == 0) throw new InvalidOperationException($"建行固定日期项目第{rule.Index}行没有可用交易时段。");
                     var selected = SpreadNativeFixedOccurrences(dates, repeat, new NativeScheduleState(),
                         new Dictionary<DateTime, int>(), random);
-                    foreach (var date in selected) plan.Windows.Add(new CcbWindow(from, to, ScheduledDate: date));
+                    foreach (var date in selected)
+                    {
+                        var effectiveDay = NormalizeNativeFixedDay(date, rule, end);
+                        if (effectiveDay > end.Date) continue;
+                        plan.Windows.Add(effectiveDay == date
+                            ? new CcbWindow(from, to, ScheduledDate: date)
+                            : new CcbWindow(effectiveDay, NormalizeEndDate(effectiveDay), true));
+                    }
                 }
             }
             plan.Count = plan.Windows.Count;
@@ -649,7 +663,7 @@ public sealed partial class FlowAutoGenerator
     private static List<DateTime> GetCcbDates(FlowRuleBase rule, DateTime start, DateTime end)
     {
         return EnumerateDates(start.Date, end.Date)
-            .Where(date => rule is GenerateConstRule || ConstructionBankGenerationPolicy.IsReferenceDateAllowed(date, rule))
+            .Where(date => ConstructionBankGenerationPolicy.IsReferenceDateAllowed(date, rule))
             .Where(date => CcbTimeWindow(date, new CcbWindow(start, end), rule) is not null).ToList();
     }
 
@@ -980,7 +994,7 @@ public sealed partial class FlowAutoGenerator
             var bounds = GetRuleAmountBounds(rule);
             if (time < start || time > end || time < window.Start || time > window.End
                 || CcbTimeWindow(time.Date, window, rule) is not { } allowed || time < allowed.Start || time > allowed.End
-                || rule is GenerateReferenceRule && !ConstructionBankGenerationPolicy.IsReferenceDateAllowed(time, rule)
+                || !ConstructionBankGenerationPolicy.IsReferenceDateAllowed(time, rule)
                 || amount < bounds.Min - 0.009d || amount > bounds.Max + 0.009d
                 || Math.Abs(amount / bounds.Unit - Math.Round(amount / bounds.Unit)) > 0.00001d
                 || !HasRequiredNonZeroPrecisionDigit(amount, bounds))

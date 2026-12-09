@@ -8,13 +8,19 @@ var tests = new (string Name, Action Run)[]
 {
     ("勾选为允许、普通工作日始终可选、重合日期分别满足两个开关", TestCalendar),
     ("未设置的开关按界面未勾选处理", TestUnsetFlags),
-    ("固定日期项目不受参照日期开关影响，候选缓存不串用", TestCandidateCache),
+    ("固定日期与普通参照均遵守开关，候选缓存不串用", TestCandidateCache),
     ("随机重试耗尽后也不能退回被禁止日期", TestRandomFallback),
     ("旧版前后挪动日期同样过滤节假日", TestLegacyMoves),
     ("个人建行截图起止日期的最后月份可在工作日满足必现次数", TestCcbEndingMonth),
     ("34类银行、3种分配模式、4种开关组合均使用统一日期许可", TestBankMatrix),
-    ("34类银行固定日期项目保持原日期和金额", TestFixedProjects)
+    ("34类银行三种模式下固定日期按开关顺延，保留金额次数", TestFixedProjects),
+    ("固定日期顺延覆盖节假日、跨月、重复次数及五种模式", TestFixedOccurrences),
+    ("参照优先及余额修正保留顺延后的固定日期", TestFixedPriority),
+    ("2027年官方节假日及调休周末遵循开关", TestHolidayCalendar2027)
 };
+if (args.Contains("--fixed-rollover"))
+    tests = tests.Where(test => test.Name.Contains("固定日期", StringComparison.Ordinal)
+        || test.Name.Contains("参照优先", StringComparison.Ordinal)).ToArray();
 var failed = 0;
 foreach (var (name, run) in tests)
 {
@@ -48,7 +54,11 @@ static void TestCalendar()
     var overlap = new DateTime(2025, 10, 4);
     foreach (var flags in Flags())
     {
-        var rule = Rule(1, false, flags.Weekend, flags.Holiday);
+        foreach (var rule in new FlowRuleBase[]
+        {
+            Rule(1, false, flags.Weekend, flags.Holiday),
+            new GenerateConstRule { TradeWeekend = flags.Weekend, TradeHoliday = flags.Holiday }
+        })
         foreach (var filter in new Func<DateTime, FlowRuleBase, bool>[]
         {
             FlowGenerationCalendar.IsDateAllowed, ReferenceNaturalGenerationPolicy.IsReferenceDateAllowed,
@@ -83,8 +93,10 @@ static void TestCandidateCache()
         IReadOnlyList<DateTime> Dates(FlowRuleBase source) => (IReadOnlyList<DateTime>)method.Invoke(state,
             [new DateTime(2026, 1, 1), new DateTime(2026, 1, 7), source])!;
         if (fixedFirst) Dates(fixedRule); else Dates(rule);
-        Check(Dates(fixedRule).Count == 7, "固定日期项目错误套用参照日期限制");
+        Check(Dates(fixedRule).Select(date => date.Day).SequenceEqual(new[] { 5, 6, 7 }), "固定日期候选不得放行未允许的周末或节假日");
         Check(Dates(rule).Select(date => date.Day).SequenceEqual(new[] { 5, 6, 7 }), "候选缓存使固定项目与普通参照串用日期");
+        var permitted = fixedRule.Clone(); permitted.TradeWeekend = permitted.TradeHoliday = true;
+        Check(Dates(permitted).Count == 7 && Dates(rule).Count == 3, "不同日期许可不能共享错误候选缓存");
     }
 }
 
@@ -190,16 +202,128 @@ static void TestBankMatrix()
 
 static void TestFixedProjects()
 {
+    var count = 0;
     foreach (var bank in Banks())
+    foreach (var mode in new[] { 0, 1, 2 })
+    foreach (var flags in Flags())
     {
         using var seed = new CalendarSeed(73062);
-        var config = Config(); config.AllInMoney = config.LastMoney = 1000;
+        var config = Config(mode); config.StartTime = new(2026, 8, 1); config.EndTime = new(2026, 8, 31);
+        config.AllInMoney = config.LastMoney = 2000;
+        config.MinInMoneyMonth1 = config.MaxInMoneyMonth1 = config.MinInMoneyMonth2 = config.MaxInMoneyMonth2 = 2000;
+        config.MinOutMoneyMonth1 = config.MaxOutMoneyMonth1 = config.MinOutMoneyMonth2 = config.MaxOutMoneyMonth2 = 0;
+        config.MonthGenData = [new MonthGenerateRule { StartTime = config.StartTime, EndTime = config.EndTime, InMoney = 2000, OutMoney = 0 }];
         var rule = new GenerateConstRule { Index = 1, IsCheck = true, IncomeAttribute = "收入", MinMoney = 1000, MaxMoney = 1000,
-            FloutLength = 0, FixDay = "3", ReCnt = "1", StartDay = 9, EndDay = 20, TradeWeekend = false, TradeHoliday = false };
-        var result = new FlowAutoGenerator().Generate(Request(bank, config, [], [rule]));
-        Check(result.Records.Count == 1 && result.Records[0].AccountTime!.Value.Date == new DateTime(2026, 1, 3)
-            && result.Records[0].TradeMoney == 1000, bank.Name + "的固定日期被参照开关挪动或改变金额");
+            FloutLength = 0, FixDay = "1", ReCnt = "2", StartDay = 9, EndDay = 20, TradeWeekend = flags.Weekend, TradeHoliday = flags.Holiday };
+        var request = Request(bank, config, [], [rule]); var before = JsonSerializer.Serialize(request);
+        var result = new FlowAutoGenerator().Generate(request);
+        var expected = new DateTime(2026, 8, flags.Weekend ? 1 : 3);
+        Check(result.Records.Count == 2 && result.Records.All(row => row.AccountTime!.Value.Date == expected && row.TradeMoney == 1000
+            && row.AccountTime.Value.Hour is >= 9 and <= 20), $"{bank.Name}/mode={mode} 固定日、次数、时段或金额错误");
+        Check(before == JsonSerializer.Serialize(request), "不得修改调用方开关或规则");
+        count++;
     }
+    Console.WriteLine($"  Fixed bank matrix: {count}/408 successful");
+}
+
+static void TestFixedOccurrences()
+{
+    var cases = new[]
+    {
+        ("周末顺延", "1", false, true, "", new DateTime(2026,8,1), new DateTime(2026,8,31), new[] { new DateTime(2026,8,3) }),
+        ("周末允许", "1", true, false, "", new DateTime(2026,8,1), new DateTime(2026,8,31), new[] { new DateTime(2026,8,1) }),
+        ("元旦及周末连续顺延", "1", false, false, "", new DateTime(2026,1,1), new DateTime(2026,1,31), new[] { new DateTime(2026,1,5) }),
+        ("2027年元旦顺延", "1", false, false, "1", new DateTime(2027,1,1), new DateTime(2027,1,31), new[] { new DateTime(2027,1,4) }),
+        ("2027年春节及调休周日顺延", "5", false, false, "1", new DateTime(2027,2,1), new DateTime(2027,2,28), new[] { new DateTime(2027,2,15) }),
+        ("仅允许周末", "1", true, false, "1", new DateTime(2026,1,1), new DateTime(2026,1,31), new[] { new DateTime(2026,1,4) }),
+        ("仅允许节假日", "3", false, true, "1", new DateTime(2026,1,1), new DateTime(2026,1,31), new[] { new DateTime(2026,1,5) }),
+        ("两个都允许", "3", true, true, "1", new DateTime(2026,1,1), new DateTime(2026,1,31), new[] { new DateTime(2026,1,3) }),
+        ("跨月保留两次", "31", false, false, "2", new DateTime(2026,1,31), new DateTime(2026,2,5), new[] { new DateTime(2026,2,2), new DateTime(2026,2,2) }),
+        ("区间内休息日顺延且不丢次数", "1-2", false, true, "2", new DateTime(2026,8,1), new DateTime(2026,8,4), new[] { new DateTime(2026,8,3), new DateTime(2026,8,3) }),
+        ("顺延超出总结束日期跳过", "1", false, false, "1", new DateTime(2026,8,1), new DateTime(2026,8,2), Array.Empty<DateTime>())
+    };
+    foreach (var (label, fixDay, weekend, holiday, repeat, start, end, expected) in cases)
+    {
+        var rule = new GenerateConstRule { FixDay = fixDay, ReCnt = repeat, StartDay = 9, EndDay = 20, TradeWeekend = weekend, TradeHoliday = holiday };
+        var before = JsonSerializer.Serialize(rule);
+        var actual = Occurrences(rule, start, end);
+        Check(actual.SequenceEqual(expected), label + ": " + string.Join(",", actual.Select(day => day.ToString("yyyy-MM-dd"))));
+        var ccb = CcbOccurrences(rule, start, end);
+        Check(ccb.SequenceEqual(expected), "建行" + label + ": " + string.Join(",", ccb.Select(day => day.ToString("yyyy-MM-dd"))));
+        Check(before == JsonSerializer.Serialize(rule), "日期计算不得改写开关");
+    }
+    foreach (var mode in new[] { "*", "+", "=" })
+    {
+        var rule = new GenerateConstRule { FixDay = mode, ReCnt = "2", StartDay = 9, EndDay = 20, TradeWeekend = false, TradeHoliday = false };
+        var actual = Occurrences(rule, new(2026, 8, 1), new(2026, 8, 4));
+        Check(actual.Count == (mode == "=" ? 8 : 2) && actual.All(day => day.Day is 3 or 4), "模式" + mode + "顺延后不应减次数或回到周末");
+        var ccb = CcbOccurrences(rule, new(2026, 8, 1), new(2026, 8, 4));
+        Check(ccb.Count == (mode == "=" ? 8 : 2) && ccb.All(day => day.Day is 3 or 4), "建行模式" + mode + "顺延次数或日期错误");
+    }
+
+    static IReadOnlyList<DateTime> Occurrences(GenerateConstRule rule, DateTime start, DateTime end)
+    {
+        var type = typeof(FlowAutoGenerator).GetNestedType("NativeScheduleState", BindingFlags.NonPublic)!;
+        return (IReadOnlyList<DateTime>)Method("ResolveNativeFixedOccurrences").Invoke(null,
+            [rule, start, end, new Random(73063), Activator.CreateInstance(type, [0])!, new Dictionary<DateTime, int>()])!;
+    }
+
+    static IReadOnlyList<DateTime> CcbOccurrences(GenerateConstRule source, DateTime start, DateTime end)
+    {
+        var rule = source.Clone(); rule.Index = 1; rule.IsCheck = true; rule.IncomeAttribute = "收入";
+        rule.MinMoney = rule.MaxMoney = 1000; rule.FloutLength = 0;
+        var bank = Banks().Single(bank => bank.Name == "建行");
+        var config = Config(); config.StartTime = start; config.EndTime = end;
+        var request = Request(bank, config, [], [rule]);
+        var normalizedEnd = end.Date.AddDays(1).AddSeconds(-1);
+        var plans = (System.Collections.IEnumerable)Method("CreateCcbRequiredPlans").Invoke(null, [request, start, normalizedEnd, new Random(73063)])!;
+        var dates = new List<DateTime>();
+        foreach (var plan in plans.Cast<object>())
+        foreach (var window in ((System.Collections.IEnumerable)plan.GetType().GetProperty("Windows")!.GetValue(plan)!).Cast<object>())
+            dates.Add((DateTime)(window.GetType().GetProperty("ScheduledDate")!.GetValue(window)
+                ?? window.GetType().GetProperty("Start")!.GetValue(window)!));
+        if (dates.Count > 0)
+        {
+            config.AllInMoney = config.LastMoney = dates.Count * 1000;
+            var result = new FlowAutoGenerator().Generate(request);
+            Check(result.Records.Count == dates.Count && result.Records.All(row => row.AccountTime is { } time
+                && FlowGenerationCalendar.IsDateAllowed(time, source) && row.TradeMoney == 1000), "建行实际生成不应改次数、金额或回到禁止日期");
+        }
+        return dates.Select(date => date.Date).ToArray();
+    }
+}
+
+static void TestFixedPriority()
+{
+    foreach (var bank in Banks().Where(bank => bank.Name is "工行" or "建行" or "个人农商" or "民生对公"))
+    {
+        using var seed = new CalendarSeed(73064);
+        var config = Config(); config.StartTime = new(2026, 8, 1); config.EndTime = new(2026, 8, 31);
+        config.AllInMoney = 3000; config.LastMoney = 2000; config.OpeningBalance = 0;
+        var rule = new GenerateConstRule { Index = 1, IsCheck = true, IncomeAttribute = "收入", MinMoney = 1000, MaxMoney = 1000,
+            FloutLength = 0, FixDay = "1", ReCnt = "1", StartDay = 9, EndDay = 20, TradeWeekend = false, TradeHoliday = false };
+        var request = Request(bank, config, [Rule(2, true, true, true, 1), Rule(3, false, true, true)], [rule]);
+        var generator = new FlowAutoGenerator(); var result = generator.Generate(request);
+        foreach (var actual in new[] { result, generator.ApplyNegativeBalanceCorrection(request, result), generator.ApplyFinalBalanceCorrection(request, result) })
+        {
+            var fixedRow = actual.Records.Single(row => row.ExtraFields.GetValueOrDefault("__GeneratedSourceKind") == "Const");
+            Check(fixedRow.AccountTime!.Value.Date == new DateTime(2026, 8, 3) && fixedRow.TradeMoney == 1000, bank.Name + "参照优先或余额修正改变了顺延日期");
+        }
+    }
+}
+
+static void TestHolidayCalendar2027()
+{
+    Check(FlowGenerationCalendar.HasHolidayCalendar(2027), "明年必须有节假日日历");
+    var periods = new[] { (new DateTime(2027,1,1),3), (new DateTime(2027,2,5),9), (new DateTime(2027,4,3),3),
+        (new DateTime(2027,5,1),5), (new DateTime(2027,6,9),1), (new DateTime(2027,9,15),1), (new DateTime(2027,10,1),7) };
+    var expected = periods.SelectMany(period => Enumerable.Range(0, period.Item2).Select(offset => period.Item1.AddDays(offset))).ToHashSet();
+    for (var day = new DateTime(2027,1,1); day.Year == 2027; day = day.AddDays(1))
+        Check(FlowGenerationCalendar.IsHoliday(day) == expected.Contains(day), "2027年假期边界错误: " + day.ToString("yyyy-MM-dd"));
+    var fixedRule = new GenerateConstRule { TradeHoliday = false, TradeWeekend = false };
+    Check(!FlowGenerationCalendar.IsDateAllowed(new(2027,2,14), fixedRule), "未允许周末时调休周日仍应排除");
+    fixedRule.TradeWeekend = true;
+    Check(FlowGenerationCalendar.IsDateAllowed(new(2027,2,14), fixedRule), "允许周末时调休周日可以生成");
 }
 
 sealed class FirstDateRandom : Random

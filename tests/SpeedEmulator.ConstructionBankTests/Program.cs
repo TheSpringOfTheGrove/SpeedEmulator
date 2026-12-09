@@ -24,7 +24,7 @@ var tests = new (string Name, Action Run)[]
     ("采样分层不阻止原始范围内可行的必现预算", TestFlexibleTail),
     ("离散金额完整一轮先覆盖各合法值再重复", TestDiscreteUniformity),
     ("两条同名扫码参照保持各自范围及小于10元金额", TestOverlappingRules),
-    ("固定日期项目忽略两个开关且每月次数不变", TestFixedDates),
+    ("固定日期项目按开关顺延且次数不变", TestFixedDates),
     ("五种固定日期模式在按月生成时次数和日期正确", TestFixedModes),
     ("没有合法日期的每月必现项目明确报错", TestUnavailableDates),
     ("按月明细的金额、日期和次数不被重分配", TestMonthlyDetails),
@@ -376,12 +376,12 @@ static void TestOverlappingRules()
 
 static void TestFixedDates()
 {
-    var config = Config(1000, 1000); config.StartTime = config.EndTime = new DateTime(2025, 10, 9);
+    var config = Config(1000, 1000); config.StartTime = new DateTime(2026, 8, 1); config.EndTime = new DateTime(2026, 8, 4);
     var fixedRow = new GenerateConstRule { Index = 1, IsCheck = true, IncomeAttribute = "收入", MinMoney = 1000,
-        MaxMoney = 1000, FloutLength = 0, FixDay = "9", StartDay = 15, EndDay = 17, TradeHoliday = true, TradeWeekend = true };
+        MaxMoney = 1000, FloutLength = 0, FixDay = "1", StartDay = 15, EndDay = 17, TradeHoliday = false, TradeWeekend = false };
     var request = Request(config, [], [fixedRow]);
     var result = Generate(request); Validate(request, result);
-    Check(result.Records.Single().AccountTime!.Value.Date == new DateTime(2025, 10, 9), "固定日期项目不能被周末/节假日限制挪日");
+    Check(result.Records.Single().AccountTime!.Value.Date == new DateTime(2026, 8, 3), "固定日期项目必须顺延到允许日期");
 }
 
 static void TestUnavailableDates()
