@@ -38,7 +38,8 @@ internal static partial class Program
         TestConstructionBankPersonalTemplateLayouts(catalog);
         TestSpdbTransactionNameFallback(catalog);
         TestBocomPersonalPaperFields(catalog);
-        Console.WriteLine("PASS 13 regression groups: 工行参照地区号、实际字段绑定、招行摘要导出及打印、本地空值、操作地区来源、中行交易名称、农行交易网点、全行遗漏映射、广发商户分户序号、建行对公交易流水号、建行个人模板排版隔离、浦发电子版字段映射、交行个人纸质版交易方式");
+        TestAlipayPersonalStatementFields(catalog);
+        Console.WriteLine("PASS 14 regression groups: 工行参照地区号、实际字段绑定、招行摘要导出及打印、本地空值、操作地区来源、中行交易名称、农行交易网点、全行遗漏映射、广发商户分户序号、建行对公交易流水号、建行个人模板排版隔离、浦发电子版字段映射、交行个人纸质版交易方式、支付宝个人版字段映射");
     }
 
     private static void TestDateGeneration(List<Entry> catalog)
@@ -221,6 +222,8 @@ internal static partial class Program
             throw new Exception("平安摘要/备注/网点串列");
         if (entry.Template.Name == "浦发个人电子版" && (!text.Contains("1122334455667788990") || !text.Contains("摘要甲") || !text.Contains("类型辰")))
             throw new Exception("浦发账号/摘要/交易名称串列");
+        if (entry.Bank.Name == "支付宝" && (!text.Contains("附言乙") || !text.Contains("渠道辛") || text.Contains("摘要甲")))
+            throw new Exception("支付宝商品说明/收付款方式未分别使用备注和资金渠道");
     }
 
     private static void RenderBound(List<Entry> catalog)

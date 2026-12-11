@@ -7438,7 +7438,7 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
 
         if (IsAlipayBank(bank))
         {
-            ApplyAlipayPrintFieldAliases(target, source, values, merchantName);
+            ApplyAlipayPrintFieldAliases(bank, target, source, values, merchantName);
         }
 
     }
@@ -7614,6 +7614,7 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
     }
 
     private static void ApplyAlipayPrintFieldAliases(
+        Bank bank,
         object target,
         FlowRecord source,
         IReadOnlyDictionary<string, object?> values,
@@ -7626,11 +7627,14 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
             GetValue(values, nameof(FlowRecord.IncomeFlag)),
             source.Usage,
             GetValue(values, nameof(FlowRecord.Usage)));
-        var paymentMethod = FirstNotBlank(
-            source.TradeChannel,
-            GetValue(values, nameof(FlowRecord.TradeChannel)),
-            source.CashCheck,
-            GetValue(values, nameof(FlowRecord.CashCheck)));
+        // 支付宝个人版的这两列与明细列表一一对应。这里不能再使用
+        // CashCheck、ProductBrief 或 ProductName 兜底，否则会把“转账”
+        // 和“收钱码收款”等其他列内容打印到错误位置。
+        var paymentMethod = NormalizeSingleLinePrintText(Convert.ToString(
+            FlowPrintFieldValues.ReadColumn(bank, source, "资金渠道")
+            ?? source.TradeChannel
+            ?? GetValue(values, nameof(FlowRecord.TradeChannel)),
+            CultureInfo.CurrentCulture) ?? string.Empty);
         var tradeOrder = FirstNotBlank(
             source.SerialNum,
             GetValue(values, nameof(FlowRecord.SerialNum)),
@@ -7639,11 +7643,11 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
         var counterparty = FirstNotBlank(
             source.OppositeUsername,
             GetValue(values, nameof(FlowRecord.OppositeUsername)));
-        var product = FirstNotBlank(
-            source.ProductBrief,
-            GetValue(values, nameof(FlowRecord.ProductBrief)),
-            source.ProductName,
-            GetValue(values, nameof(FlowRecord.ProductName)));
+        var product = NormalizeSingleLinePrintText(Convert.ToString(
+            FlowPrintFieldValues.ReadColumn(bank, source, "备注")
+            ?? source.Remark
+            ?? GetValue(values, nameof(FlowRecord.Remark)),
+            CultureInfo.CurrentCulture) ?? string.Empty);
         var receiptNum = FirstNotBlank(
             source.ReceiptNum,
             GetValue(values, nameof(FlowRecord.ReceiptNum)),
@@ -7657,13 +7661,16 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
         Set(target, nameof(FlowRecord.OppositeUsername), counterparty);
         Set(target, nameof(FlowRecord.ProductBrief), product);
         Set(target, nameof(FlowRecord.ProductName), product);
+        // 支付宝原生个人模板的“商品说明”实际读取 Remark。
+        // 必须覆盖前面的通用兜底结果，确保明细备注为空时打印也为空。
+        Set(target, nameof(FlowRecord.Remark), product);
         Set(target, nameof(FlowRecord.TradeChannel), paymentMethod);
         Set(target, nameof(FlowRecord.CashCheck), paymentMethod);
         SetPrintFieldAlias(target, "收/支", direction);
-        SetPrintFieldAlias(target, "收/付款方式", paymentMethod);
+        SetExactPrintFieldAlias(target, "收/付款方式", paymentMethod);
         SetPrintFieldAlias(target, "交易订单号", tradeOrder);
         SetPrintFieldAlias(target, "交易对方", counterparty);
-        SetPrintFieldAlias(target, "商品说明", product);
+        SetExactPrintFieldAlias(target, "商品说明", product);
     }
 
     private static void ApplyWechatPrintFieldAliases(
@@ -9762,9 +9769,22 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
         SetExtraFieldValue(target, $"[{normalizedFieldName}]", value);
     }
 
-    private static void SetExtraFieldValue(object target, string key, string value)
+    private static void SetExactPrintFieldAlias(object target, string fieldName, string value)
     {
-        if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(value))
+        if (string.IsNullOrWhiteSpace(fieldName))
+        {
+            return;
+        }
+
+        var normalizedFieldName = NormalizeFieldName(fieldName);
+        Set(target, normalizedFieldName, value);
+        SetExtraFieldValue(target, normalizedFieldName, value, allowBlank: true);
+        SetExtraFieldValue(target, $"[{normalizedFieldName}]", value, allowBlank: true);
+    }
+
+    private static void SetExtraFieldValue(object target, string key, string value, bool allowBlank = false)
+    {
+        if (string.IsNullOrWhiteSpace(key) || (!allowBlank && string.IsNullOrWhiteSpace(value)))
         {
             return;
         }
