@@ -830,7 +830,22 @@ public sealed class MainViewModel : ObservableObject
     {
         if (FlowRecordColumnCatalog.TryGetFlowColumns(bank.Name, out var configuredColumns))
         {
-            AddColumns(bank.FlowColumns, CreateFlowRecordColumns(bank.Name, configuredColumns).ToArray());
+            var flowColumns = CreateFlowRecordColumns(bank.Name, configuredColumns).ToList();
+            if (string.Equals(bank.Name, "兴业", StringComparison.Ordinal)
+                && string.Equals(bank.Type, BankTypes.Personal, StringComparison.Ordinal)
+                && flowColumns.All(column => !string.Equals(column.Field, nameof(FlowRecord.TradePlace), StringComparison.Ordinal)))
+            {
+                var channelOrder = flowColumns
+                    .FirstOrDefault(column => string.Equals(column.Field, nameof(FlowRecord.TradeChannel), StringComparison.Ordinal))?
+                    .Order ?? flowColumns.Max(column => column.Order);
+                flowColumns.Add(Column(
+                    channelOrder + 1,
+                    "交易地点",
+                    nameof(FlowRecord.TradePlace),
+                    150));
+            }
+
+            AddColumns(bank.FlowColumns, flowColumns.ToArray());
             return;
         }
 

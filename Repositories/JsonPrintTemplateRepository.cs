@@ -12,6 +12,13 @@ namespace SpeedEmulator.Repositories;
 
 public sealed class JsonPrintTemplateRepository : IPrintTemplateRepository
 {
+    private const long CibPersonalVendorBankId = 52;
+    private const string CibPersonalDragTemplatePrefix = "兴业个人拖拽版";
+    private const string CibPersonalDragTemplateResourceName = "SpeedEmulator.Data.CibPersonalDragTemplates.json";
+
+    private static readonly Lazy<IReadOnlyList<PrintTemplateDefinition>> CibPersonalDragTemplateDefinitions =
+        new(LoadCibPersonalDragTemplateDefinitions, isThreadSafe: true);
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
@@ -336,6 +343,7 @@ public sealed class JsonPrintTemplateRepository : IPrintTemplateRepository
     {
         var definitions = ZhenchengTemplateCatalog.TryGetTemplateDefinitions(bank)?.ToList()
             ?? GetTemplateDefinitions(bank).ToList();
+        definitions = ReplaceCibPersonalDragTemplates(bank, definitions);
         definitions = DeduplicateTemplateDefinitions(definitions).ToList();
         var templates = new List<PrintTemplate>(definitions.Count);
         for (var index = 0; index < definitions.Count; index++)
@@ -344,6 +352,75 @@ public sealed class JsonPrintTemplateRepository : IPrintTemplateRepository
         }
 
         return templates;
+    }
+
+    private static List<PrintTemplateDefinition> ReplaceCibPersonalDragTemplates(
+        Bank bank,
+        List<PrintTemplateDefinition> definitions)
+    {
+        if (!string.Equals(bank.Name, "兴业", StringComparison.Ordinal)
+            || !string.Equals(bank.Type, BankTypes.Personal, StringComparison.Ordinal))
+        {
+            return definitions;
+        }
+
+        var dragTemplates = CibPersonalDragTemplateDefinitions.Value;
+        if (dragTemplates.Count != 5)
+        {
+            return definitions;
+        }
+
+        return definitions
+            .Where(item => !HasCibPersonalDragTemplateName(item.Name))
+            .Concat(dragTemplates)
+            .ToList();
+    }
+
+    private static IReadOnlyList<PrintTemplateDefinition> LoadCibPersonalDragTemplateDefinitions()
+    {
+        try
+        {
+            using var stream = typeof(JsonPrintTemplateRepository).Assembly
+                .GetManifestResourceStream(CibPersonalDragTemplateResourceName);
+            if (stream is null)
+            {
+                return [];
+            }
+
+            var templates = JsonSerializer.Deserialize<List<PrintTemplate>>(stream, JsonOptions) ?? [];
+            var validTemplates = templates
+                .Where(item => item.IsSystem
+                    && item.VendorBankId == CibPersonalVendorBankId
+                    && item.VendorId > 0
+                    && HasCibPersonalDragTemplateName(item.Name)
+                    && !string.IsNullOrWhiteSpace(item.PdfData))
+                .ToList();
+            if (validTemplates.Count != 5
+                || validTemplates.Count(item => item.Name == "兴业个人拖拽版3") != 1
+                || validTemplates.Count(item => item.Name == "兴业个人拖拽版2") != 2
+                || validTemplates.Count(item => item.Name == "兴业个人拖拽版") != 2)
+            {
+                return [];
+            }
+
+            return validTemplates
+                .Select(item => new PrintTemplateDefinition(
+                    item.Name,
+                    item.PageRows,
+                    item.Remark,
+                    item.PageSize,
+                    item.Config?.Desc ?? string.Empty,
+                    item.PdfData,
+                    item.IsSystem,
+                    item.VendorId,
+                    item.VendorBankId,
+                    item.Config))
+                .ToList();
+        }
+        catch
+        {
+            return [];
+        }
     }
 
     private List<PrintTemplate> GetCachedSystemTemplates(Bank bank)
@@ -384,13 +461,32 @@ public sealed class JsonPrintTemplateRepository : IPrintTemplateRepository
     {
         return definitions
             .GroupBy(
-                item => $"{NormalizeTemplateKeyPart(item.Name)}\u001f{NormalizeTemplateKeyPart(item.Remark)}\u001f{item.PageRows}\u001f{item.Orientation}",
+                GetTemplateDefinitionDeduplicationKey,
                 StringComparer.Ordinal)
             .Select(group => group
                 .OrderByDescending(item => item.IsSystem)
                 .ThenByDescending(item => item.VendorId > 0)
                 .ThenByDescending(item => !string.IsNullOrWhiteSpace(item.PdfData))
                 .First());
+    }
+
+    private static string GetTemplateDefinitionDeduplicationKey(PrintTemplateDefinition item)
+    {
+        var key = $"{NormalizeTemplateKeyPart(item.Name)}\u001f{NormalizeTemplateKeyPart(item.Remark)}\u001f{item.PageRows}\u001f{item.Orientation}";
+        return IsCibPersonalDragTemplate(item.Name, item.VendorBankId) && item.VendorId > 0
+            ? $"{key}\u001f{item.VendorBankId}\u001f{item.VendorId}"
+            : key;
+    }
+
+    private static bool IsCibPersonalDragTemplate(string? name, long vendorBankId)
+    {
+        return vendorBankId == CibPersonalVendorBankId
+            && HasCibPersonalDragTemplateName(name);
+    }
+
+    private static bool HasCibPersonalDragTemplateName(string? name)
+    {
+        return name?.StartsWith(CibPersonalDragTemplatePrefix, StringComparison.Ordinal) == true;
     }
 
     private static bool IsDeletedTemplateMatch(PrintTemplate template, PrintTemplate deleted)
