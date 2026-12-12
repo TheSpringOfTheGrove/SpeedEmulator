@@ -467,6 +467,16 @@ public sealed partial class PdfImportService : IPdfImportService
             throw new InvalidDataException($"当前选择的 PDF 不是{bank.Name}{bank.GetBankType()} PDF 模板，请选择正确的 {template.DisplayName} 后再导入。");
         }
 
+        if (string.Equals(bank.Name, "兴业", StringComparison.OrdinalIgnoreCase))
+        {
+            if (GetCibPersonalLayout(document) != CibPersonalLayout.Unsupported)
+            {
+                return;
+            }
+
+            throw new InvalidDataException(CreateUnsupportedCibPersonalLayoutMessage());
+        }
+
         if (template.RequiredKeywords.All(item => signatureText.Contains(NormalizeTemplateSignatureText(item), StringComparison.OrdinalIgnoreCase)))
         {
             return;
@@ -607,6 +617,70 @@ public sealed partial class PdfImportService : IPdfImportService
         return IcbcCorporateLayout.Unsupported;
     }
 
+    private static CibPersonalLayout GetCibPersonalLayout(PdfExtractedDocument document)
+    {
+        var signatureText = NormalizeTemplateSignatureText(string.Join('\n', document.Lines
+            .Where(line => line.PageNumber == 1)
+            .Select(line => line.Text)));
+        var commonHeaders = new[]
+        {
+            "交易时间", "记账日期", "摘要", "支/收", "交易金额", "账户余额", "对方户名", "对方账户/对方银行"
+        };
+        if (!commonHeaders.All(item => signatureText.Contains(item, StringComparison.Ordinal)))
+        {
+            return CibPersonalLayout.Unsupported;
+        }
+
+        if (signatureText.Contains("兴业银行交易明细", StringComparison.Ordinal)
+            && signatureText.Contains("交易地点", StringComparison.Ordinal)
+            && signatureText.Contains("账户账号", StringComparison.Ordinal)
+            && HasCibPersonalDetailsRecordShape(document.Lines))
+        {
+            return CibPersonalLayout.TransactionDetails;
+        }
+
+        if (signatureText.Contains("兴业银行交易流水", StringComparison.Ordinal)
+            && !signatureText.Contains("交易地点", StringComparison.Ordinal)
+            && signatureText.Contains("交易用途", StringComparison.Ordinal)
+            && signatureText.Contains("账号", StringComparison.Ordinal)
+            && document.Lines.Any(line => IsCibRecordStart(CleanPdfValue(line.Text))))
+        {
+            return CibPersonalLayout.LegacyTransactionFlow;
+        }
+
+        return CibPersonalLayout.Unsupported;
+    }
+
+    private static bool HasCibPersonalDetailsRecordShape(IReadOnlyList<PdfTextLine> lines)
+    {
+        foreach (var pageLines in lines.GroupBy(line => line.PageNumber))
+        {
+            var values = pageLines.Select(line => CleanPdfValue(line.Text)).ToList();
+            for (var index = 0; index < values.Count; index++)
+            {
+                if (!IsCibDetailsRecordStart(values[index]))
+                {
+                    continue;
+                }
+
+                var sample = string.Join(' ', values.Skip(index).Take(8));
+                if (Regex.IsMatch(
+                    sample,
+                    @"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\d{8}\s+.+?\s+[支收]\s+[+-]?\d[\d,]*\.\d{2}\s+[+-]?\d[\d,]*\.\d{2}"))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static string CreateUnsupportedCibPersonalLayoutMessage()
+    {
+        return "当前兴业个人 PDF 格式不支持。目前仅支持“兴业银行交易流水”和“兴业银行交易明细”九列表格格式。";
+    }
+
     private enum IcbcCorporateLayout
     {
         Unsupported,
@@ -618,6 +692,13 @@ public sealed partial class PdfImportService : IPdfImportService
         Unsupported,
         PaperLedger,
         AccountDetail
+    }
+
+    private enum CibPersonalLayout
+    {
+        Unsupported,
+        LegacyTransactionFlow,
+        TransactionDetails
     }
 
     private static PdfExtractedDocument ExtractDocument(string path, bool includePositionedWords)
@@ -1815,9 +1896,51 @@ public sealed partial class PdfImportService : IPdfImportService
             }
         }
 
-        foreach (var group in GroupCibRecords(lines))
+        var firstPageLines = lines
+            .Where(line => line.PageNumber == 1)
+            .Select(line => CleanPdfValue(line.Text))
+            .ToList();
+        var firstPageText = string.Join(' ', firstPageLines);
+        var combinedUserMatch = Regex.Match(
+            firstPageText,
+            @"户\s*名\s*[:：]\s*(?<name>[\p{L}·]{1,80})\s+账户账号\s*[:：]\s*(?<account>[0-9*]{6,})");
+        if (combinedUserMatch.Success)
         {
-            if (TryParseCibRecord(group, bank, user, out var record))
+            SetUserNamed(user, bank, "姓名", combinedUserMatch.Groups["name"].Value);
+            SetUserNamed(user, bank, "卡号", combinedUserMatch.Groups["account"].Value);
+            parsedUser = true;
+        }
+
+        var combinedCurrencyMatch = firstPageLines
+            .Select(line => Regex.Match(line, @"币\s*种\s*[:：]\s*(?<currency>\S+)"))
+            .FirstOrDefault(match => match.Success);
+        if (combinedCurrencyMatch is { Success: true })
+        {
+            SetUserNamed(user, bank, "币种", combinedCurrencyMatch.Groups["currency"].Value);
+            parsedUser = true;
+        }
+
+        var combinedTypeMatch = firstPageLines
+            .Select(line => Regex.Match(
+                line,
+                @"账户类型\s*[:：]\s*(?<type>.+?)(?=\s+(?:Account Type|收支类别|交易类型|转账金额区间)\s*[:：]|$)"))
+            .FirstOrDefault(match => match.Success);
+        if (combinedTypeMatch is { Success: true })
+        {
+            user["账户类型"] = CleanPdfValue(combinedTypeMatch.Groups["type"].Value);
+            parsedUser = true;
+        }
+
+        var layout = GetCibPersonalLayout(document);
+        var groups = layout == CibPersonalLayout.TransactionDetails
+            ? GroupCibDetailsRecords(lines)
+            : GroupCibRecords(lines);
+        foreach (var group in groups)
+        {
+            var parsed = layout == CibPersonalLayout.TransactionDetails
+                ? TryParseCibDetailsRecord(group, bank, user, out var record)
+                : TryParseCibRecord(group, bank, user, out record);
+            if (parsed)
             {
                 result.FlowRecords.Add(record);
             }
@@ -8463,6 +8586,77 @@ public sealed partial class PdfImportService : IPdfImportService
         return true;
     }
 
+    private static bool TryParseCibDetailsRecord(
+        IReadOnlyList<PdfTextLine> group,
+        Bank bank,
+        BankUser user,
+        out FlowRecord record)
+    {
+        record = new FlowRecord();
+        var text = JoinGroupText(group);
+        var headMatch = Regex.Match(
+            text,
+            @"^(?<date>\d{4}-\d{2}-\d{2})\s+(?<time>\d{2}:\d{2}:\d{2})\s+(?<accounting>\d{8})\s+(?<after>.+)$");
+        if (!headMatch.Success)
+        {
+            return false;
+        }
+
+        var detailMatch = Regex.Match(
+            headMatch.Groups["after"].Value,
+            @"^(?<summary>.+?)\s+(?<direction>[支收])\s+(?<amount>[+-]?\s*\d[\d,]*\.\d{2})\s+(?<balance>[+-]?\s*\d[\d,]*\.\d{2})(?:\s+(?<tail>.*))?$");
+        if (!detailMatch.Success)
+        {
+            return false;
+        }
+
+        var amountText = Regex.Replace(detailMatch.Groups["amount"].Value, @"\s+", string.Empty);
+        var balanceText = Regex.Replace(detailMatch.Groups["balance"].Value, @"\s+", string.Empty);
+        var parsedAmount = ParseDoubleOrNull(amountText);
+        var balance = ParseDoubleOrNull(balanceText);
+        if (!parsedAmount.HasValue || !balance.HasValue)
+        {
+            return false;
+        }
+
+        var direction = CleanPdfValue(detailMatch.Groups["direction"].Value);
+        var signedAmount = direction == "支"
+            ? 0 - Math.Abs(parsedAmount.Value)
+            : Math.Abs(parsedAmount.Value);
+        var summary = CollapseChineseSeparatedWords(detailMatch.Groups["summary"].Value);
+        var (tradePlace, oppositeName, oppositeAccount, oppositeBank) = SplitCibDetailsTail(
+            detailMatch.Groups["tail"].Value);
+
+        record.BankId = bank.Id;
+        record.BankUserId = user.Id;
+        record.Account = FirstNotBlank(user.AccountNo, user.CardNo);
+        record.AccountTime = ParseDateTimeOrNull(
+            $"{headMatch.Groups["date"].Value} {headMatch.Groups["time"].Value}");
+        record.ProductName = summary;
+        record.ProductBrief = summary;
+        record.IncomeAttribute = direction == "支" ? "支出" : "收入";
+        record.TradeMoney = signedAmount;
+        record.Balance = balance;
+        record.TradePlace = tradePlace;
+        record.OppositeUsername = oppositeName;
+        record.OppositeAccount = oppositeAccount;
+        record.OppositeBank = oppositeBank;
+        ApplySignedAmountColumns(record, signedAmount);
+
+        SetFlowRaw(record, "交易日期", record.AccountTime?.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) ?? headMatch.Groups["date"].Value);
+        SetFlowRaw(record, "记账日期", headMatch.Groups["accounting"].Value);
+        SetFlowRaw(record, "交易种类", record.ProductBrief);
+        SetFlowRaw(record, "摘要", record.ProductBrief);
+        SetFlowRaw(record, "支/收", direction);
+        SetFlowRaw(record, "交易金额", amountText);
+        SetFlowRaw(record, "账户余额", balanceText);
+        SetFlowRaw(record, "交易地点", record.TradePlace);
+        SetFlowRaw(record, "对方户名", record.OppositeUsername);
+        SetFlowRaw(record, "对方账号", record.OppositeAccount);
+        SetFlowRaw(record, "对方银行", record.OppositeBank);
+        return true;
+    }
+
     private static bool TryParsePsbcRecord(
         IReadOnlyList<PdfTextLine> group,
         Bank bank,
@@ -10381,6 +10575,23 @@ public sealed partial class PdfImportService : IPdfImportService
         return result;
     }
 
+    private static IReadOnlyList<IReadOnlyList<PdfTextLine>> GroupCibDetailsRecords(IReadOnlyList<PdfTextLine> lines)
+    {
+        var result = new List<IReadOnlyList<PdfTextLine>>();
+        foreach (var pageLines in lines.GroupBy(line => line.PageNumber))
+        {
+            var normalizedLines = pageLines
+                .Select(line => new PdfTextLine(
+                    line.PageNumber,
+                    line.LineNumber,
+                    CleanPdfValue(line.Text)))
+                .ToList();
+            result.AddRange(GroupLinesByStart(normalizedLines, IsCibDetailsRecordStart, IsCibIgnoredLine));
+        }
+
+        return result;
+    }
+
     private static IReadOnlyList<PdfTextLine> SplitAbcEmbeddedRecordLines(IReadOnlyList<PdfTextLine> lines)
     {
         var result = new List<PdfTextLine>(lines.Count);
@@ -10751,6 +10962,11 @@ public sealed partial class PdfImportService : IPdfImportService
     private static bool IsCibRecordStart(string text)
     {
         return Regex.IsMatch(text, @"^\d{4}-\d{2}-\d{2}\s+\d{2}");
+    }
+
+    private static bool IsCibDetailsRecordStart(string text)
+    {
+        return Regex.IsMatch(CleanPdfValue(text), @"^\d{4}-\d{2}-\d{2}$");
     }
 
     private static bool IsPsbcRecordStart(string text)
@@ -11949,6 +12165,63 @@ public sealed partial class PdfImportService : IPdfImportService
         var bank = CollapseChineseSeparatedWords(string.Join(' ', tokens.Skip(accountIndex + 1)));
         var (usage, name) = SplitCibUsageAndName(beforeAccountTokens);
         return (usage, name, account, bank);
+    }
+
+    private static (string TradePlace, string OppositeName, string OppositeAccount, string OppositeBank) SplitCibDetailsTail(
+        string tail)
+    {
+        var tokens = SplitWords(tail).ToList();
+        if (tokens.Count == 0)
+        {
+            return (string.Empty, string.Empty, string.Empty, string.Empty);
+        }
+
+        var accountIndex = FindLastCibCounterpartyAccountIndex(tokens);
+        var beforeAccount = accountIndex >= 0
+            ? CollapseChineseSeparatedWords(string.Join(' ', tokens.Take(accountIndex)))
+            : CollapseChineseSeparatedWords(string.Join(' ', tokens));
+        var account = accountIndex >= 0 ? CleanPdfValue(tokens[accountIndex]) : string.Empty;
+        var bank = accountIndex >= 0
+            ? CollapseChineseSeparatedWords(string.Join(' ', tokens.Skip(accountIndex + 1)))
+            : string.Empty;
+        var (tradePlace, oppositeName) = SplitCibDetailsPlaceAndName(beforeAccount);
+        return (tradePlace, oppositeName, account, bank);
+    }
+
+    private static (string TradePlace, string OppositeName) SplitCibDetailsPlaceAndName(string value)
+    {
+        var text = CollapseChineseSeparatedWords(value);
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return (string.Empty, string.Empty);
+        }
+
+        if (!text.StartsWith("兴业银行", StringComparison.Ordinal))
+        {
+            return (string.Empty, text);
+        }
+
+        foreach (var suffix in new[] { "专业处理中心", "处理中心" })
+        {
+            var suffixIndex = text.IndexOf(suffix, StringComparison.Ordinal);
+            if (suffixIndex >= 0)
+            {
+                var placeEnd = suffixIndex + suffix.Length;
+                return (text[..placeEnd], text[placeEnd..]);
+            }
+        }
+
+        foreach (var suffix in new[] { "营业部", "支行", "分行" })
+        {
+            var suffixIndex = text.IndexOf(suffix, StringComparison.Ordinal);
+            if (suffixIndex >= 0)
+            {
+                var placeEnd = suffixIndex + suffix.Length;
+                return (text[..placeEnd], text[placeEnd..]);
+            }
+        }
+
+        return (text, string.Empty);
     }
 
     private static (string Usage, string Name) SplitCibUsageAndName(IReadOnlyList<string> tokens)
