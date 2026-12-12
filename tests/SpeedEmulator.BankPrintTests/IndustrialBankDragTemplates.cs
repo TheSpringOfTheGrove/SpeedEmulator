@@ -76,7 +76,25 @@ internal static partial class Program
                 Usage = "生成用途保留"
             };
             var generatedTarget = Convert(Context(new Entry(bank, drag3), generatedRow), exporter)[0]!;
-            CheckCibDrag(Value(generatedTarget, nameof(FlowRecord.Usage)) == generatedRow.Usage, $"{exporter} 不得改变程序生成流水用途");
+            CheckCibDrag(Value(generatedTarget, nameof(FlowRecord.Usage)) == generatedRow.TradePlace, $"{exporter} 生成流水地点列未使用实际交易地点");
+
+            var missingPlaceRow = new FlowRecord
+            {
+                Id = 3,
+                Index = 3,
+                BankId = bank.Id,
+                BankUserId = 990200,
+                IsDocumentImported = true,
+                AccountTime = new DateTime(2026, 12, 12, 10, 0, 0),
+                TradeMoney = -50,
+                Balance = 4885.23,
+                ProductName = "无交易地点",
+                ProductBrief = "无交易地点",
+                TradePlace = string.Empty,
+                Usage = "交易用途不得兜底"
+            };
+            var missingPlaceTarget = Convert(Context(new Entry(bank, drag3), missingPlaceRow), exporter)[0]!;
+            CheckCibDrag(string.IsNullOrEmpty(Value(missingPlaceTarget, nameof(FlowRecord.Usage))), $"{exporter} 交易地点为空时不得使用交易用途兜底");
         }
 
         var bankUser = new BankUser
@@ -134,7 +152,7 @@ internal static partial class Program
             }
         }
 
-        Console.WriteLine("PASS Industrial Bank drag templates: 5 synced/rendered, imported place printed, generated usage preserved, flow-grid place follows channel, 30 existing templates unchanged");
+        Console.WriteLine("PASS Industrial Bank drag templates: 5 synced/rendered, place printed without usage fallback, flow-grid place follows channel, 30 existing templates unchanged");
     }
 
     private static void CheckCibDrag(bool condition, string message)

@@ -7267,12 +7267,10 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
                 // 原生“摘要”读取 ProductType，对应本地“交易种类”ProductName。
                 productBrief = productName;
                 productType = productName;
-                if (string.Equals(context.Template.Name, "兴业个人拖拽版3", StringComparison.Ordinal)
-                    && source.IsDocumentImported
-                    && !string.IsNullOrWhiteSpace(tradePlace))
+                if (string.Equals(context.Template.Name, "兴业个人拖拽版3", StringComparison.Ordinal))
                 {
-                    // 该模板的“交易地点”单元格实际绑定 Usage。仅为 PDF 导入流水
-                    // 桥接已识别的 TradePlace，程序生成流水继续保留原 Usage。
+                    // 该模板的“交易地点”单元格实际绑定 Usage。只桥接实际
+                    // TradePlace（包括空值），禁止借用交易用途兜底显示。
                     usage = tradePlace;
                 }
             }
