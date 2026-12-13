@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.RegularExpressions;
 using SpeedEmulator.Models;
 using SpeedEmulator.Services;
 
@@ -107,7 +108,11 @@ internal static partial class Program
             CardNo = "622909123456789012",
             Currency = "人民币",
             StartDate = new DateTime(2026, 1, 1),
-            EndDate = new DateTime(2026, 1, 31)
+            EndDate = new DateTime(2026, 1, 31),
+            ExtraFields = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["打印日期"] = "2026-01-13 18:11:27"
+            }
         };
         var records = new[]
         {
@@ -144,15 +149,18 @@ internal static partial class Program
                 Records = records
             }, path).GetAwaiter().GetResult();
             CheckCibDrag(File.Exists(path) && new FileInfo(path).Length > 1024, $"{template.Name} 未成功生成 PDF");
+            using var pdf = UglyToad.PdfPig.PdfDocument.Open(path);
+            var text = string.Join("\n", pdf.GetPages().Select(page => page.Text));
+            CheckCibDrag(
+                Regex.Matches(text, @"兴业银行\s+2026-01-13\s+18:11:27").Count == 24,
+                $"{template.Name} 每页应只保留 24 个真诚样式水印");
             if (template.Name == "兴业个人拖拽版3")
             {
-                using var pdf = UglyToad.PdfPig.PdfDocument.Open(path);
-                var text = string.Join("\n", pdf.GetPages().Select(page => page.Text));
                 CheckCibDrag(text.Contains(records[0].TradePlace, StringComparison.Ordinal), "兴业个人拖拽版3 PDF 未显示导入交易地点");
             }
         }
 
-        Console.WriteLine("PASS Industrial Bank drag templates: 5 synced/rendered, place printed without usage fallback, flow-grid place follows channel, 30 existing templates unchanged");
+        Console.WriteLine("PASS Industrial Bank drag templates: 5 synced/rendered with one 24-tile watermark layer, place printed without usage fallback, flow-grid place follows channel, 30 existing templates unchanged");
     }
 
     private static void CheckCibDrag(bool condition, string message)

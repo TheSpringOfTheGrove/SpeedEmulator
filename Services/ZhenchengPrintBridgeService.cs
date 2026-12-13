@@ -450,6 +450,7 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
         try
         {
             await ExportInternalCoreAsync(context, path);
+            AddIndustrialPersonalDragTemplateWatermark(context, path);
         }
         catch (Exception ex)
         {
@@ -460,6 +461,87 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
 
             throw;
         }
+    }
+
+    private static void AddIndustrialPersonalDragTemplateWatermark(
+        PrintRenderContext context,
+        string path)
+    {
+        if (!ShouldAddIndustrialPersonalDragTemplateWatermark(context)
+            || !File.Exists(path)
+            || new FileInfo(path).Length == 0)
+        {
+            return;
+        }
+
+        var values = CreateValueMap(context.BankUser);
+        var printTime = ResolveBankUserPrintTime(context, values);
+        if (printTime is null)
+        {
+            foreach (var key in new[] { "打印时间", "打印日期", "制表日期", "查询时间" })
+            {
+                if (TryConvertDateTime(context.BankUser[key], out var directPrintTime))
+                {
+                    printTime = directPrintTime;
+                    break;
+                }
+            }
+        }
+
+        printTime ??= DateTime.Now;
+        var watermark = $"兴业银行 {printTime:yyyy-MM-dd HH:mm:ss}";
+
+        try
+        {
+            using var document = PdfReader.Open(path, PdfDocumentOpenMode.Modify);
+            var font = new XFont(
+                "FangSong",
+                11d,
+                XFontStyle.Regular,
+                XPdfFontOptions.UnicodeDefault);
+            var brush = new XSolidBrush(XColor.FromArgb(0xAF, 0xAF, 0xAF));
+
+            foreach (var page in document.Pages)
+            {
+                using var graphics = XGraphics.FromPdfPage(page, XGraphicsPdfPageOptions.Prepend);
+                var horizontalScale = page.Width.Point / 595.276d;
+                var verticalScale = page.Height.Point / 841.89d;
+                for (var rowIndex = 0; rowIndex < 8; rowIndex++)
+                {
+                    for (var columnIndex = 0; columnIndex < 3; columnIndex++)
+                    {
+                        var state = graphics.Save();
+                        graphics.TranslateTransform(
+                            (43.746d + columnIndex * 180d) * horizontalScale,
+                            (79.162d + rowIndex * 100d) * verticalScale);
+                        graphics.RotateTransform(-22d);
+                        graphics.DrawString(
+                            watermark,
+                            font,
+                            brush,
+                            new XPoint(0d, 0d));
+                        graphics.Restore(state);
+                    }
+                }
+            }
+
+            document.Save(path);
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException("兴业个人拖拽模板水印生成失败。", ex);
+        }
+    }
+
+    private static bool ShouldAddIndustrialPersonalDragTemplateWatermark(PrintRenderContext context)
+    {
+        // Both "兴业个人拖拽版" vendor records already render their own 24-tile
+        // watermark. Only versions 2 and 3 lost that layer during synchronization.
+        return context.Bank.Type == BankTypes.Personal
+            && IsIndustrialBank(context.Bank)
+            && context.Template.Name is
+                "兴业个人拖拽版2" or
+                "兴业个人拖拽版3";
     }
 
     private async Task ExportInternalCoreAsync(PrintRenderContext context, string path)
