@@ -100,4 +100,67 @@ internal static partial class Program
 
         Console.WriteLine("PASS 支付宝个人版：商品说明精确取备注，收/付款方式精确取资金渠道，空值不兜底。");
     }
+
+    private static void TestAlipayPdfImport(List<Entry> catalog, string[] args)
+    {
+        var optionIndex = Array.IndexOf(args, "--alipay-pdf-import");
+        if (optionIndex < 0 || optionIndex + 1 >= args.Length || !File.Exists(args[optionIndex + 1]))
+        {
+            throw new Exception("--alipay-pdf-import 后必须提供支付宝 PDF 路径");
+        }
+
+        var path = Path.GetFullPath(args[optionIndex + 1]);
+        var entry = catalog.Single(item =>
+            item.Bank.Name == "支付宝"
+            && item.Template.Name == "支付宝个人版");
+        var user = BankUser.CreateDraft(entry.Bank);
+        user.Id = 990200;
+        var result = new PdfImportService()
+            .ImportBankUserAndFlowRecordsAsync(path, entry.Bank, user)
+            .GetAwaiter()
+            .GetResult();
+        if (result.HasBlockingErrors || result.FlowRecords.Count == 0)
+        {
+            throw new Exception("支付宝 PDF 未成功导入流水：" + result.Summary);
+        }
+
+        var productRows = result.FlowRecords
+            .Where(row => !string.IsNullOrWhiteSpace(row.ProductBrief))
+            .ToArray();
+        if (productRows.Length == 0)
+        {
+            throw new Exception("支付宝 PDF 未识别到商品说明");
+        }
+
+        foreach (var row in productRows)
+        {
+            Equal(row.ProductBrief, row.Remark, "支付宝 PDF 商品说明同步备注");
+            Equal(row.ProductBrief, row.ExtraFields.GetValueOrDefault("商品说明") ?? string.Empty, "支付宝 PDF 原商品说明字段");
+            Equal(row.ProductBrief, row.ExtraFields.GetValueOrDefault("备注") ?? string.Empty, "支付宝 PDF 备注扩展字段");
+        }
+
+        var sample = productRows.First(row => row.ProductBrief.Length <= 12);
+        foreach (var exporter in new[] { "VendorBridge", "DefaultQuestPdfExporter", "DefaultStimulsoftExporter" })
+        {
+            var target = ((IList)Convert(Context(entry, sample), exporter))[0]!;
+            Equal(sample.ProductBrief, Value(target, nameof(FlowRecord.ProductBrief)), "支付宝 PDF 商品说明打印/" + exporter);
+            Equal(sample.ProductBrief, Value(target, nameof(FlowRecord.Remark)), "支付宝 PDF 备注打印/" + exporter);
+        }
+
+        var pdfPath = Path.Combine(Output, "alipay-imported-product-description.pdf");
+        new ZhenchengPrintBridgeService()
+            .ExportAsync(Context(entry, sample), pdfPath)
+            .GetAwaiter()
+            .GetResult();
+        using (var pdf = UglyToad.PdfPig.PdfDocument.Open(pdfPath))
+        {
+            var text = string.Join("\n", pdf.GetPages().Select(page => page.Text));
+            if (!text.Contains(sample.ProductBrief, StringComparison.Ordinal))
+            {
+                throw new Exception("支付宝 PDF 导入后的商品说明未显示在打印 PDF");
+            }
+        }
+
+        Console.WriteLine($"PASS 支付宝 PDF：{result.PageCount} 页 / {result.FlowRecords.Count} 条流水，商品说明同步备注并显示在打印模板。");
+    }
 }

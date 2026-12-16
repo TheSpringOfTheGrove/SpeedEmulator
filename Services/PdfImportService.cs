@@ -2970,8 +2970,7 @@ public sealed partial class PdfImportService : IPdfImportService
             // Wrapped Alipay cells cannot be separated reliably by flattened text. Once
             // timestamp and signed amount match, the fixed table columns are authoritative.
             parsedRecord.OppositeUsername = positionedRecord.OppositeUsername;
-            parsedRecord.ProductBrief = positionedRecord.ProductBrief;
-            parsedRecord.ProductName = positionedRecord.ProductName;
+            ApplyAlipayImportedProduct(parsedRecord, positionedRecord.ProductBrief);
             parsedRecord.TradeChannel = positionedRecord.TradeChannel;
             parsedRecord.CashCheck = positionedRecord.CashCheck;
             parsedRecord.IncomeAttribute = positionedRecord.IncomeAttribute;
@@ -3049,8 +3048,7 @@ public sealed partial class PdfImportService : IPdfImportService
         record.Account = FirstNotBlank(user.AccountNo, user.CardNo);
         record.AccountTime = accountTime;
         record.SerialNum = GetPositionedCell(row, "TradeOrder");
-        record.ProductBrief = GetPositionedCell(row, "Product");
-        record.ProductName = record.ProductBrief;
+        ApplyAlipayImportedProduct(record, GetPositionedCell(row, "Product"));
         record.TradeChannel = GetPositionedCell(row, "Payment");
         record.CashCheck = record.TradeChannel;
         record.OppositeUsername = GetPositionedCell(row, "Counterparty");
@@ -3075,9 +3073,17 @@ public sealed partial class PdfImportService : IPdfImportService
         SetFlowRaw(record, "资金渠道", record.TradeChannel);
         SetFlowRaw(record, "收/付款方式", record.TradeChannel);
         SetFlowRaw(record, "交易对方", record.OppositeUsername);
-        SetFlowRaw(record, "商品说明", record.ProductBrief);
         SetFlowRaw(record, "商家订单号", record.MerchantName);
         return true;
+    }
+
+    private static void ApplyAlipayImportedProduct(FlowRecord record, string product)
+    {
+        record.ProductBrief = product;
+        record.ProductName = product;
+        record.Remark = product;
+        SetFlowRaw(record, "商品说明", product);
+        SetFlowRaw(record, "备注", product);
     }
 
     private static bool IsAlipayPositionedHeaderWord(PdfTextWord word)
@@ -9677,8 +9683,7 @@ public sealed partial class PdfImportService : IPdfImportService
         record.Account = FirstNotBlank(user.AccountNo, user.CardNo);
         record.AccountTime = ParseDateTimeOrNull($"{lines[dateIndex]} {lines[dateIndex + 1]}");
         record.SerialNum = tradeOrder;
-        record.ProductBrief = product;
-        record.ProductName = product;
+        ApplyAlipayImportedProduct(record, product);
         record.TradeChannel = paymentMethod;
         record.CashCheck = paymentMethod;
         record.OppositeUsername = counterparty;
@@ -9697,7 +9702,6 @@ public sealed partial class PdfImportService : IPdfImportService
             record.IncomeFlag = direction;
         }
 
-        SetFlowRaw(record, "商品说明", record.ProductBrief);
         SetFlowRaw(record, "交易单号", record.SerialNum);
         SetFlowRaw(record, "流水号", record.SerialNum);
         SetFlowRaw(record, "时间", record.AccountTime?.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) ?? $"{lines[dateIndex]} {lines[dateIndex + 1]}");
@@ -12625,8 +12629,7 @@ public sealed partial class PdfImportService : IPdfImportService
         record.Account = FirstNotBlank(user.AccountNo, user.CardNo);
         record.AccountTime = ParseDateTimeOrNull($"{tokens[dateIndex]} {tokens[dateIndex + 1]}");
         record.SerialNum = tradeOrder;
-        record.ProductBrief = product;
-        record.ProductName = product;
+        ApplyAlipayImportedProduct(record, product);
         record.TradeChannel = paymentMethod;
         record.CashCheck = paymentMethod;
         record.OppositeUsername = counterparty;
@@ -12645,7 +12648,6 @@ public sealed partial class PdfImportService : IPdfImportService
             record.IncomeFlag = direction;
         }
 
-        SetFlowRaw(record, "商品说明", record.ProductBrief);
         SetFlowRaw(record, "交易单号", record.SerialNum);
         SetFlowRaw(record, "流水号", record.SerialNum);
         SetFlowRaw(record, "时间", record.AccountTime?.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) ?? $"{tokens[dateIndex]} {tokens[dateIndex + 1]}");
