@@ -65,6 +65,7 @@ internal static partial class Program
         if (args.Contains("--cib-personal-pdf-imports")) { TestIndustrialBankPersonalPdfImports(catalog); return; }
         if (args.Contains("--cib-drag-templates")) { TestIndustrialBankDragTemplates(catalog); return; }
         if (args.Contains("--spdb-name")) { TestSpdbTransactionNameFallback(catalog, renderPdf: true); return; }
+        if (args.Contains("--citic-user-fields")) { TestCiticPersonalBankUserFields(catalog, renderPdfs: args.Contains("--render")); return; }
         if (args.Contains("--icbc-corporate-print")) { TestIcbcCorporatePrinting(catalog, renderPdfs: args.Contains("--render")); return; }
         if (args.Contains("--icbc-corporate-excel")) { TestIcbcCorporateExcel(catalog); return; }
         if (args.Contains("--regressions")) { RunRegressions(catalog); return; }

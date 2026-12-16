@@ -618,6 +618,7 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
             NormalizeBocomCorporateElectronic2CurrentPageCounts(context, path);
             NormalizePsbcCorporateElectronic2Pdf(context, path);
             NormalizeCcbPersonalElectronic13TableBorders(context, path);
+            NormalizeCiticPersonalHeaderPdf(context, path);
             return;
         }
 
@@ -5741,6 +5742,11 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
             }
         }
 
+        if (IsCiticPersonalPrintContext(context))
+        {
+            ApplyCiticPersonalBankUserFields(context, target, values);
+        }
+
         if (IsBocomCorporateElectronicPrintContext(context))
         {
             ApplyBocomCorporateBankUserFields(context, target, values);
@@ -6617,6 +6623,57 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
         Set(target, "PrintTime", context.BankUser.EndDate);
         Set(target, "StampTime", context.BankUser.EndDate);
 
+    }
+
+    private static void ApplyCiticPersonalBankUserFields(
+        PrintRenderContext context,
+        object target,
+        IReadOnlyDictionary<string, object?> values)
+    {
+        var incomeExpenseType = NormalizeSingleLinePrintText(
+            GetBankUserColumnValue(context, values, "\u6536\u652F\u7C7B\u578B"));
+        if (!string.IsNullOrWhiteSpace(incomeExpenseType))
+        {
+            // CITIC personal templates label this value as "\u6536\u652F\u7C7B\u578B" but bind it to
+            // FilterByIncome. Keep FindType aligned for the sibling templates.
+            Set(target, "FilterByIncome", incomeExpenseType);
+            Set(target, "FindType", incomeExpenseType);
+        }
+
+        var productName = NormalizeSingleLinePrintText(
+            GetBankUserColumnValue(context, values, "\u4EA7\u54C1\u540D\u79F0"));
+        if (!string.IsNullOrWhiteSpace(productName))
+        {
+            // The paper template labels this value as "\u5B50\u4EA7\u54C1\u540D\u79F0" but reads VoucherType.
+            if (context.Template.Name.Contains("\u7EB8\u8D28\u7248", StringComparison.Ordinal))
+            {
+                Set(target, "VoucherType", productName);
+            }
+            Set(target, "ProductSubType", productName);
+            Set(target, "ProductType", productName);
+        }
+
+        // Prefer the concrete BankUser.Currency value. Older local records may still
+        // carry a stale extra-field value named "\u5E01\u79CD" (commonly "\u5168\u90E8"), which
+        // must not override the value currently shown in the user editor.
+        var currency = NormalizeCurrency(NormalizeSingleLinePrintText(FirstNotBlank(
+            context.BankUser.Currency,
+            GetValue(values, nameof(BankUser.Currency)),
+            GetValue(values, "Currency"),
+            GetBankUserColumnValue(context, values, "\u5E01\u79CD"))));
+        if (!string.IsNullOrWhiteSpace(currency))
+        {
+            // Different CITIC personal layouts use different currency aliases.
+            Set(target, "FilterByCurrency", currency);
+            Set(target, "CurrencyNum", currency);
+            Set(target, "Currency", currency);
+        }
+
+        var amountRange = NormalizeSingleLinePrintText(FirstNotBlank(
+            GetBankUserColumnValue(context, values, "\u5907\u6CE8"),
+            context.BankUser.Remark,
+            GetValue(values, "Remark")));
+        Set(target, "Remark", string.IsNullOrWhiteSpace(amountRange) ? "\u5168\u90E8" : amountRange);
     }
 
     private static void ApplyBankUserFilterPrintFields(
@@ -8173,6 +8230,20 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
                 || templateName.Contains("\u4E2D\u4FE1", StringComparison.Ordinal))
             && templateName.Contains("\u4E2A\u4EBA", StringComparison.Ordinal)
             && templateName.Contains("\u7535\u5B50\u7248", StringComparison.Ordinal);
+    }
+
+    private static bool IsCiticPersonalPrintContext(PrintRenderContext context)
+    {
+        var templateName = context.Template.Name ?? string.Empty;
+        return (IsCiticBank(context.Bank)
+                || context.Bank.Id == 17
+                || context.Template.BankId == 17
+                || context.Template.VendorBankId == 49
+                || templateName.Contains("\u4E2D\u4FE1", StringComparison.Ordinal))
+            && (string.Equals(context.Bank.Type, BankTypes.Personal, StringComparison.Ordinal)
+                || templateName.Contains("\u4E2A\u4EBA", StringComparison.Ordinal))
+            && !context.Bank.Name.Contains("\u5BF9\u516C", StringComparison.Ordinal)
+            && !templateName.Contains("\u5BF9\u516C", StringComparison.Ordinal);
     }
 
     private static bool IsCiticPersonalElectronic3PrintContext(PrintRenderContext context)
@@ -11321,6 +11392,184 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
     }
 
     private readonly record struct PdfTextBox(string Text, double Left, double Right, double Top, double Bottom);
+
+    private readonly record struct CiticHeaderValueBox(
+        string Text,
+        double Left,
+        double Right,
+        double Top,
+        double Bottom,
+        double ValueLeft);
+
+    private static void NormalizeCiticPersonalHeaderPdf(PrintRenderContext context, string path)
+    {
+        if (!IsCiticPersonalPrintContext(context)
+            || !File.Exists(path))
+        {
+            return;
+        }
+
+        try
+        {
+            var values = CreateValueMap(context.BankUser);
+            var amountRange = NormalizeSingleLinePrintText(FirstNotBlank(
+                GetBankUserColumnValue(context, values, "\u5907\u6CE8"),
+                context.BankUser.Remark,
+                GetValue(values, "Remark")));
+            if (string.IsNullOrWhiteSpace(amountRange))
+            {
+                amountRange = "\u5168\u90E8";
+            }
+
+            var incomeExpenseType = NormalizeSingleLinePrintText(
+                GetBankUserColumnValue(context, values, "\u6536\u652F\u7C7B\u578B"));
+            if (string.IsNullOrWhiteSpace(incomeExpenseType))
+            {
+                incomeExpenseType = "\u5168\u90E8";
+            }
+
+            var currency = NormalizeCurrency(NormalizeSingleLinePrintText(FirstNotBlank(
+                context.BankUser.Currency,
+                GetValue(values, nameof(BankUser.Currency)),
+                GetValue(values, "Currency"),
+                GetBankUserColumnValue(context, values, "\u5E01\u79CD"))));
+            if (string.IsNullOrWhiteSpace(currency))
+            {
+                currency = "\u5168\u90E8";
+            }
+
+            if (amountRange == "\u5168\u90E8" && incomeExpenseType == "\u5168\u90E8" && currency == "\u5168\u90E8")
+            {
+                return;
+            }
+
+            List<(CiticHeaderValueBox? AmountRange, CiticHeaderValueBox? IncomeType, CiticHeaderValueBox? Currency)> pageBoxes = [];
+            using (var textDocument = UglyToad.PdfPig.PdfDocument.Open(path))
+            {
+                foreach (var page in textDocument.GetPages())
+                {
+                    CiticHeaderValueBox? amountRangeBox = null;
+                    CiticHeaderValueBox? incomeTypeBox = null;
+                    CiticHeaderValueBox? currencyBox = null;
+                    foreach (var word in page.GetWords())
+                    {
+                        if (amountRange != "\u5168\u90E8"
+                            && word.Text.StartsWith("\u67E5\u8BE2\u91D1\u989D\u533A\u95F4\uFF1A", StringComparison.Ordinal))
+                        {
+                            amountRangeBox = CreateCiticHeaderValueBox(page.Height, word);
+                        }
+                        else if (incomeExpenseType != "\u5168\u90E8"
+                            && word.Text.StartsWith("\u6536\u652F\u7C7B\u578B\uFF1A", StringComparison.Ordinal))
+                        {
+                            incomeTypeBox = CreateCiticHeaderValueBox(page.Height, word);
+                        }
+                        else if (word.Text.StartsWith("\u5E01\u79CD\uFF1A", StringComparison.Ordinal)
+                            && !CiticHeaderWordHasValue(word.Text, currency))
+                        {
+                            currencyBox = CreateCiticHeaderValueBox(page.Height, word);
+                        }
+                    }
+
+                    pageBoxes.Add((amountRangeBox, incomeTypeBox, currencyBox));
+                }
+            }
+
+            using var document = PdfReader.Open(path, PdfDocumentOpenMode.Modify);
+            var changed = false;
+            for (var pageIndex = 0; pageIndex < document.PageCount && pageIndex < pageBoxes.Count; pageIndex++)
+            {
+                using var graphics = XGraphics.FromPdfPage(document.Pages[pageIndex], XGraphicsPdfPageOptions.Append);
+                changed |= ReplaceCiticPersonalHeaderLine(
+                    graphics,
+                    pageBoxes[pageIndex].AmountRange,
+                    amountRange,
+                    208d);
+                changed |= ReplaceCiticPersonalHeaderLine(
+                    graphics,
+                    pageBoxes[pageIndex].IncomeType,
+                    incomeExpenseType,
+                    168d);
+                changed |= ReplaceCiticPersonalHeaderLine(
+                    graphics,
+                    pageBoxes[pageIndex].Currency,
+                    currency,
+                    82d);
+            }
+
+            if (changed)
+            {
+                document.Save(path);
+            }
+        }
+        catch
+        {
+            if (IsPrintBridgeDebugEnabledGlobal())
+            {
+                throw;
+            }
+        }
+    }
+
+    private static bool CiticHeaderWordHasValue(string text, string expectedValue)
+    {
+        var separatorIndex = text.IndexOf('\uFF1A');
+        if (separatorIndex < 0)
+        {
+            separatorIndex = text.IndexOf(':');
+        }
+
+        return separatorIndex >= 0
+            && string.Equals(
+                NormalizeSingleLinePrintText(text[(separatorIndex + 1)..]),
+                NormalizeSingleLinePrintText(expectedValue),
+                StringComparison.Ordinal);
+    }
+
+    private static CiticHeaderValueBox CreateCiticHeaderValueBox(
+        double pageHeight,
+        UglyToad.PdfPig.Content.Word word)
+    {
+        var separator = word.Letters.LastOrDefault(letter => letter.Value is "\uFF1A" or ":");
+        var valueLeft = separator is null
+            ? word.BoundingBox.Right + 1.5d
+            : separator.BoundingBox.Right + 1.5d;
+        return new CiticHeaderValueBox(
+            word.Text,
+            word.BoundingBox.Left,
+            word.BoundingBox.Right,
+            pageHeight - word.BoundingBox.Top,
+            pageHeight - word.BoundingBox.Bottom,
+            valueLeft);
+    }
+
+    private static bool ReplaceCiticPersonalHeaderLine(
+        XGraphics graphics,
+        CiticHeaderValueBox? box,
+        string value,
+        double availableWidth)
+    {
+        if (box is null)
+        {
+            return false;
+        }
+
+        var font = new XFont("SimHei", 7.5d, XFontStyle.Regular);
+        var valueBrush = new XSolidBrush(XColor.FromArgb(78, 78, 78));
+        var eraseLeft = box.Value.ValueLeft - 0.8d;
+        var eraseWidth = Math.Max(1d, availableWidth - (eraseLeft - box.Value.Left));
+        graphics.DrawRectangle(
+            XBrushes.White,
+            eraseLeft,
+            box.Value.Top - 1d,
+            eraseWidth,
+            box.Value.Bottom - box.Value.Top + 2d);
+        graphics.DrawString(
+            value,
+            font,
+            valueBrush,
+            new XPoint(box.Value.ValueLeft, box.Value.Bottom - 0.8d));
+        return true;
+    }
 
     private static void NormalizeCgbPersonalElectronicBlankPages(PrintRenderContext context, string path)
     {
