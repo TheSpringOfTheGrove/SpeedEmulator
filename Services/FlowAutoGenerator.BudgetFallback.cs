@@ -30,11 +30,11 @@ public sealed partial class FlowAutoGenerator
         var windows = new List<(GenerateReferenceRule Rule, DateTime Start, DateTime End, DateTime? Date)>();
         if (ConstructionBankGenerationPolicy.AppliesTo(request.Bank))
         {
-            // Retain CCB's required counts and the shared calendar. These plans
-            // contain no budget allocation and therefore cannot clamp amounts.
+            // Replay CCB's count/date plan, including accepted partial-month
+            // attempts, so a budget fallback cannot refill rejected occurrences.
             foreach (var plan in CreateCcbRequiredPlans(request, start, end, new Random(seed)))
             if (plan.Rule is GenerateReferenceRule rule && !plan.Optional)
-                windows.AddRange(plan.Windows.Select(window => (rule, window.Start, window.End, (DateTime?)null)));
+                windows.AddRange(plan.Windows.Select(window => (rule, window.Start, window.End, window.ScheduledDate)));
         }
         else if (BankOfChinaGenerationBudget.AppliesTo(request.Bank))
         {

@@ -9,4 +9,5 @@
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../../SpeedEmulator.csproj" /></ItemGroup>
   <ItemGroup><None Update="Fixtures/large-transfer-budget.json" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
+  <ItemGroup><None Update="Fixtures/partial-month-consumption.json" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
 </Project>

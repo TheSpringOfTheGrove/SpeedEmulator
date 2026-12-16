@@ -11,7 +11,7 @@ var tests = new (string Name, Action Run)[]
     ("固定日期与普通参照均遵守开关，候选缓存不串用", TestCandidateCache),
     ("随机重试耗尽后也不能退回被禁止日期", TestRandomFallback),
     ("旧版前后挪动日期同样过滤节假日", TestLegacyMoves),
-    ("个人建行截图起止日期的最后月份可在工作日满足必现次数", TestCcbEndingMonth),
+    ("个人建行截图首尾月份不补满次数，完整月份及日期许可保留", TestCcbEndingMonth),
     ("34类银行、3种分配模式、4种开关组合均使用统一日期许可", TestBankMatrix),
     ("34类银行三种模式下固定日期按开关顺延，保留金额次数", TestFixedProjects),
     ("固定日期顺延覆盖节假日、跨月、重复次数及五种模式", TestFixedOccurrences),
@@ -173,8 +173,10 @@ static void TestCcbEndingMonth()
     var result = new FlowAutoGenerator().Generate(request); Validate(request, result);
     var required = result.Records.Where(row => row.ExtraFields.GetValueOrDefault("__GeneratedSourceKind") == "Reference"
         && row.ExtraFields.GetValueOrDefault("__GeneratedSourceIndex") == "1").ToArray();
-    Check(required.Length == 14 && required.GroupBy(row => (row.AccountTime!.Value.Year, row.AccountTime.Value.Month)).All(group => group.Count() == 1), "勾选开关改变每月次数");
-    Check(required.Any(row => row.AccountTime!.Value.Year == 2026 && row.AccountTime.Value.Month == 12), "尾月工作日没有生成必现流水");
+    Check(required.Length is >= 12 and <= 14
+        && required.GroupBy(row => (row.AccountTime!.Value.Year, row.AccountTime.Value.Month)).All(group => group.Count() == 1), "首尾月份不得补满，完整月份不能漏次数");
+    for (var month = new DateTime(2025, 12, 1); month < new DateTime(2026, 12, 1); month = month.AddMonths(1))
+        Check(required.Count(row => row.AccountTime!.Value.Year == month.Year && row.AccountTime.Value.Month == month.Month) == 1, "完整月份次数丢失");
 }
 
 static void TestBankMatrix()

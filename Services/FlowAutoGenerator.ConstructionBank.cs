@@ -179,6 +179,23 @@ public sealed partial class FlowAutoGenerator
             {
                 foreach (var month in EnumerateMonths(start, end))
                 {
+                    var calendarMonth = new DateTime(month.Start.Year, month.Start.Month, 1);
+                    if (request.Config.SelectIndex == 0 && ConstructionBankGenerationPolicy.AppliesTo(request.Bank)
+                        && (month.Start.Date != calendarMonth || month.End.Date != calendarMonth.AddMonths(1).AddDays(-1)))
+                    {
+                        // A monthly count is an attempt in the whole calendar month.
+                        // Do not squeeze a full month's occurrences into a short
+                        // first/last period or redraw dates rejected by its calendar.
+                        var allowed = GetCcbDates(rule, month.Start, month.End).ToHashSet();
+                        var days = DateTime.DaysInMonth(calendarMonth.Year, calendarMonth.Month);
+                        for (var i = 0; i < required; i++)
+                        {
+                            var attempted = calendarMonth.AddDays(random.Next(days));
+                            if (allowed.Contains(attempted))
+                                plan.Windows.Add(new CcbWindow(month.Start, month.End, ScheduledDate: attempted));
+                        }
+                        continue;
+                    }
                     EnsureCcbDates(rule, month.Start, month.End);
                     for (var i = 0; i < required; i++) plan.Windows.Add(new CcbWindow(month.Start, month.End));
                 }

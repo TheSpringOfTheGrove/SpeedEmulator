@@ -30,7 +30,7 @@ var tests = new (string Name, Action Run)[]
     ("旧通用银行必现最低额超过支出预算时不因期初充足回退", NativeMinimumConflicts),
     ("预算可容纳的旧路径及自然专属分支不因新判定改路", NativeMinimumScope),
     ("微信建行中行的同类预算冲突各100次自动生成，收入与合法尾数保持", DedicatedReportedBudgets),
-    ("专属预算回退保留微信建行必现次数及中行完整月份次数", DedicatedRequiredCounts),
+    ("专属预算回退保留微信次数及建行中行完整月份次数", DedicatedRequiredCounts),
     ("专属回退仍遵守各银行日期开关和固定日期固定金额", DedicatedDatesAndFixedProjects),
     ("专属回退资金充足不补初且结息与重算一致", DedicatedInterest),
     ("正常可行的三类专属配置仍走原路径", DedicatedHealthy),
@@ -210,7 +210,10 @@ static void FixedProjects()
     var fixedItem = new GenerateConstRule { Index = 3, IsCheck = true, IncomeAttribute = "支出", MinMoney = 777, MaxMoney = 777, FixDay = "15", StartDay = 9, EndDay = 20, TradeHoliday = false, TradeWeekend = false };
     var request = Build(new Bank { Id = 102, Name = "民生对公", Type = BankTypes.Corporate }, new FlowGenerationConfig { StartTime = new(2026, 1, 1), EndTime = new(2026, 3, 31), AllInMoney = 3000 }, [Rule(1, true, 1000, 6000, 1), Rule(2, false, 5000, 60000, 1)], [fixedItem]);
     var result = new FlowAutoGenerator().Generate(request); Validate(request, result);
-    Check(result.Records.Count(row => row.TradeMoney == -777 && row.AccountTime!.Value.Day == 15) == 3, "固定日期项目未保留");
+    // Fixed dates have respected calendar permissions and rolled forward since 2026-12-09.
+    var fixedRows = result.Records.Where(row => row.TradeMoney == -777).OrderBy(row => row.AccountTime).ToArray();
+    Check(fixedRows.Select(row => row.AccountTime!.Value.Date).SequenceEqual(new[]
+        { new DateTime(2026, 1, 15), new DateTime(2026, 2, 24), new DateTime(2026, 3, 16) }), "固定项目未按既有日期许可顺延");
     Check(result.Records.Count(row => row.TradeMoney < -1000) == 3, "普通月支出被删掉");
 }
 static void CcbDates()
@@ -374,7 +377,7 @@ static void DedicatedRequiredCounts()
             {
                 var actual = rows.Count(row => row.AccountTime!.Value.Year == month.Year && row.AccountTime.Value.Month == month.Month);
                 var partial = month == new DateTime(2025, 6, 1) || month == new DateTime(2026, 6, 1);
-                Check(bank.Id == 18 && partial ? actual <= rule.PercentMonth : actual == rule.PercentMonth,
+                Check(bank.Id is 8 or 18 && partial ? actual <= rule.PercentMonth : actual == rule.PercentMonth,
                     $"{bank.Name}第{rule.Index}行在{month:yyyy-MM}次数从{rule.PercentMonth}变为{actual}");
             }
         }
@@ -394,7 +397,9 @@ static void DedicatedDatesAndFixedProjects()
         var request = Build(bank, config, [expense, Rule(2, true, 1000, 5000)], [fixedRule]);
         var result = new FlowAutoGenerator().Generate(request); Validate(request, result); Near(500000, result.OpeningBalance);
         var fixedRows = result.Records.Where(row => row.ExtraFields.GetValueOrDefault("__GeneratedSourceKind") == "Const").ToArray();
-        Check(fixedRows.Length == 2 && fixedRows.All(row => row.TradeMoney == -100 && row.AccountTime!.Value.Day == 15), "固定日期或金额被预算回退改写");
+        Check(fixedRows.Length == 2 && fixedRows.All(row => row.TradeMoney == -100)
+            && fixedRows.OrderBy(row => row.AccountTime).Select(row => row.AccountTime!.Value.Date)
+                .SequenceEqual(new[] { new DateTime(2026, 1, 15), new DateTime(2026, 2, 24) }), "固定日期顺延或金额被预算回退改写");
         var variable = result.Records.Where(row => row.ExtraFields.GetValueOrDefault("__GeneratedSourceIndex") == "1").ToArray();
         Check(variable.Length == 4, "专属回退丢失必现次数");
     }
@@ -439,6 +444,7 @@ static void DedicatedUnavailableDates()
 {
     var expense = Rule(1, false, 10000, 20000, 1, 2); expense.TradeWeekend = true; expense.TradeHoliday = false;
     var config = new FlowGenerationConfig { StartTime = new(2026, 1, 1), EndTime = new(2026, 1, 2), OpeningBalance = 500000, AllInMoney = 3000, LastMoney = 1000 };
+    config.SelectIndex = 1;
     var request = Build(new Bank { Id = 8, Name = "建行", Type = BankTypes.Personal }, config, [expense, Rule(2, true, 1000, 5000)]);
     try { new FlowAutoGenerator().Generate(request); }
     catch (InvalidOperationException error) { Check(error.Message.Contains("日期"), "应保留真实日期冲突"); return; }

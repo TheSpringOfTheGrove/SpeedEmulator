@@ -3,6 +3,17 @@ using System.Text.Json;
 using SpeedEmulator.Models;
 using SpeedEmulator.Services;
 
+if (args.Contains("--scope-compare", StringComparer.Ordinal))
+{
+    CcbPartialMonthTests.CompareScope(args[^1], "tmp/ccb-scope-comparison-20261216.json");
+    return 0;
+}
+if (args.Contains("--partial-month", StringComparer.Ordinal))
+{
+    CcbPartialMonthTests.Run();
+    return 0;
+}
+
 if (args.Contains("--saved-config", StringComparer.Ordinal))
 {
     TestSavedConfiguration(args.Contains("--vary-counts", StringComparer.Ordinal));
@@ -16,6 +27,7 @@ if (args.Contains("--large-budget", StringComparer.Ordinal))
 
 var tests = new (string Name, Action Run)[]
 {
+    ("首尾不足整月不补满次数，截图配置及备用分支正确", CcbPartialMonthTests.Run),
     ("个人建行专用入口及四种参照日期组合", TestScopeAndCalendar),
     ("截图同结构20条参照：全区间、独立分布、日期、固定工资及预算", TestReportedRules),
     ("整数收入与整百转账遇到小数预算，含结息及修正仍可生成", TestMixedPrecisionReported),
@@ -84,6 +96,19 @@ static string Kind(FlowRecord row) => row.ExtraFields.GetValueOrDefault("__Gener
 static int Index(FlowRecord row) => int.Parse(row.ExtraFields["__GeneratedSourceIndex"], CultureInfo.InvariantCulture);
 static List<FlowRecord> Source(FlowAutoGenerationResult result, int index, string kind = "Reference") =>
     result.Records.Where(row => Kind(row) == kind && Index(row) == index).ToList();
+static void CheckMonthlyOccurrences(FlowAutoGenerationRequest request, FlowAutoGenerationResult result, GenerateReferenceRule rule)
+{
+    var rows = Source(result, rule.Index);
+    for (var month = new DateTime(request.Config.StartTime.Year, request.Config.StartTime.Month, 1);
+         month <= request.Config.EndTime.Date; month = month.AddMonths(1))
+    {
+        var actual = rows.Count(row => row.AccountTime!.Value.Year == month.Year && row.AccountTime.Value.Month == month.Month);
+        var partial = request.Config.SelectIndex == 0
+            && (request.Config.StartTime.Date > month || request.Config.EndTime.Date < month.AddMonths(1).AddDays(-1));
+        Check(partial ? actual <= rule.PercentMonth : actual == rule.PercentMonth,
+            $"第{rule.Index}行在{month:yyyy-MM}次数错误: {actual}/{rule.PercentMonth}, partial={partial}");
+    }
+}
 static double Amount(FlowRecord row) => Math.Abs(row.TradeMoney ?? 0);
 static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
 static void Near(double expected, double actual, double tolerance = 0.01) =>
@@ -190,7 +215,7 @@ static void TestReportedRules()
         var request = Reported(); var result = Generate(request, seed); Validate(request, result);
         Check(result.MinimumBalance >= -0.009, $"固定工资配置应完成负余额修正: seed={seed}, minimum={result.MinimumBalance:F2}");
         Check(Source(result, 1, "Const").Count == 24 && Source(result, 1, "Const").All(row => row.AccountTime!.Value.Day == 15), "24笔工资日期");
-        Check(Source(result, 3).Count == 25, "生活缴费每月一笔");
+        CheckMonthlyOccurrences(request, result, request.References.Single(rule => rule.Index == 3));
         foreach (var rule in request.References)
             Check(Source(result, rule.Index).Count > 0, "漏掉勾选参照: " + rule.Index);
         foreach (var index in new[] { 1, 2, 20 })
@@ -244,7 +269,7 @@ static void TestLargeTransferBudget()
             var rows = Source(result, rule.Index);
             Check(rows.Count > 0, "不能丢弃勾选参照: " + rule.Index);
             if (rule.PercentMonth > 0)
-                Check(rows.Count == 13 * rule.PercentMonth, "每月必现次数改变: " + rule.Index);
+                CheckMonthlyOccurrences(request, result, rule);
         }
         var small = Source(result, 60);
         Check(small.Count <= 732 && small.Select(Amount).Distinct().Count() == 17, "6～22元应保持合理笔数并覆盖完整整数区间");
@@ -297,9 +322,7 @@ static void TestMixedPrecisionReported()
         var request = MixedPrecisionReported(interest); var result = Generate(request, 41026 + i);
         Validate(request, result, 0.51, 0.51);
         foreach (var rule in request.References.Where(rule => rule.PercentMonth > 0))
-        foreach (var month in result.Records.Where(row => row.AccountTime.HasValue).Select(row => row.AccountTime!.Value.ToString("yyyy-MM")).Distinct())
-            Check(Source(result, rule.Index).Count(row => row.AccountTime!.Value.ToString("yyyy-MM") == month) == rule.PercentMonth,
-                "新截图每月必现次数不得变动");
+            CheckMonthlyOccurrences(request, result, rule);
         Check(result.MinimumBalance >= -0.009, "新截图不能产生负余额");
         if (i == 0)
         {
@@ -387,6 +410,7 @@ static void TestFixedDates()
 static void TestUnavailableDates()
 {
     var config = Config(100, 0); config.StartTime = config.EndTime = new DateTime(2025, 10, 1);
+    config.SelectIndex = 1;
     var rule = Rule(1, 5, 50, 1); rule.PercentMonth = 1; rule.TradeHoliday = false;
     Throws(() => Generate(Request(config, [rule])), "没有符合");
 }
@@ -454,12 +478,7 @@ static void TestIncomeDateConcentration()
         Check(months.Max(group => group.Sum(Amount)) / result.IncomeTotal < 0.15,
             $"不能把多个月的收入提前到一个月: seed={seed}, share={months.Max(group => group.Sum(Amount)) / result.IncomeTotal:P1}");
         foreach (var rule in request.References.Where(rule => rule.PercentMonth > 0))
-        for (var i = 0; i < 25; i++)
-        {
-            var month = new DateTime(2024, 9, 1).AddMonths(i);
-            Check(Source(result, rule.Index).Count(row => row.AccountTime!.Value.Year == month.Year
-                && row.AccountTime.Value.Month == month.Month) == rule.PercentMonth, "集中度修正不能破坏月次数");
-        }
+            CheckMonthlyOccurrences(request, result, rule);
         if (seed == 41026)
         {
             var firstDate = result.Records.Min(row => row.AccountTime!.Value.Date);
@@ -585,7 +604,7 @@ static void TestDynamicOptionalCounts()
         Check(result.MinimumBalance >= -0.009, "动态笔数不能留下负余额");
         totals.Add(result.Records.Count); smallRangeCounts.Add(Source(result, 18).Count);
         Check(Source(result, 1, "Const").Count == 24, "动态笔数不能改固定工资次数");
-        Check(Source(result, 3).Count == 25, "动态笔数不能改每月必现次数");
+        CheckMonthlyOccurrences(request, result, request.References.Single(rule => rule.Index == 3));
     }
     Console.WriteLine($"  dynamic counts: totals=[{string.Join(',', totals.Order())}], small-range counts=[{string.Join(',', smallRangeCounts.Order())}]");
     Check(totals.Count >= 5, "同配置总条数不能固定或仅偶尔相差一条");
@@ -637,7 +656,7 @@ static void TestWideSalaryYear()
         Check(result.MinimumBalance >= -0.009, $"一年期宽工资范围出现负余额: seed={seed}, minimum={result.MinimumBalance:F2}");
         Check(Source(result, 1, "Const").Count == 12 && Source(result, 1, "Const").All(row => row.AccountTime!.Value.Day == 15),
             "一年期固定工资日期或次数改变");
-        Check(Source(result, 3).Count == 13, "一年期每月必现次数改变");
+        CheckMonthlyOccurrences(request, result, request.References.Single(rule => rule.Index == 3));
     }
     Console.WriteLine($"  wide salary/year: {runs} seeds succeeded");
 }
@@ -645,6 +664,9 @@ static void TestWideSalaryYear()
 static void TestExpenseDensityFallback()
 {
     var config = Config(1000, 0); config.OpeningBalance = 0;
+    config.SelectIndex = 1;
+    config.MinInMoneyMonth2 = config.MaxInMoneyMonth2 = 1000;
+    config.MinOutMoneyMonth2 = config.MaxOutMoneyMonth2 = 1000;
     config.StartTime = new DateTime(2025, 10, 1); config.EndTime = new DateTime(2025, 10, 16);
     var expense = Rule(1, 100, 200, 0); expense.PercentMonth = 7; expense.TradeHoliday = false;
     var salary = new GenerateConstRule
@@ -715,7 +737,7 @@ static void TestSavedConfiguration(bool varyCounts = false)
             var variation = Generate(request, seed); Validate(request, variation, 0.51, 0.51);
             Check(variation.MinimumBalance >= -0.009, "实际配置动态笔数不能出现负余额");
             Check(Source(variation, 1, "Const").Count == Source(result, 1, "Const").Count, "实际固定工资次数改变");
-            Check(Source(variation, 3).Count == Source(result, 3).Count, "实际每月必现次数改变");
+            CheckMonthlyOccurrences(request, variation, request.References.Single(rule => rule.Index == 3));
             totals.Add(variation.Records.Count);
         }
         Check(totals.Distinct().Count() > 1, "实际配置总条数仍然固定");
