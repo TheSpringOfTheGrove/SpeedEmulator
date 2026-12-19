@@ -1142,8 +1142,8 @@ public sealed class BankUsersViewModel : ObservableObject
 
         try
         {
-            var accountName = string.IsNullOrWhiteSpace(SelectedUser.AccountName) ? SelectedUser.AccountNo : SelectedUser.AccountName;
-            var path = tableExcelService.PickExportFile($"{Bank.Name}-{accountName}.xlsx");
+            var path = tableExcelService.PickExportFile(
+                FlowStatementFileNameService.BuildDefaultFileName(Bank, SelectedUser, ".xlsx"));
             if (string.IsNullOrWhiteSpace(path))
             {
                 return;

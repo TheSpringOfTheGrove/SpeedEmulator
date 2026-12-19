@@ -58,6 +58,7 @@ internal static partial class Program
         if (args.Contains("--cgb-fields")) { TestGuangfaMerchantMapping(catalog, args); return; }
         if (args.Contains("--bocom-fields")) { TestBocomPersonalPdf(catalog, args); return; }
         if (args.Contains("--wechat-fields")) { TestWechatPersonalStatementFields(catalog); return; }
+        if (args.Contains("--wechat-filenames")) { TestWechatStatementFileNames(); return; }
         if (args.Contains("--wechat-pdf-import")) { TestWechatPdfImport(catalog, args); return; }
         if (args.Contains("--alipay-pdf-import")) { TestAlipayPdfImport(catalog, args); return; }
         if (args.Contains("--ccb-serials")) { TestConstructionBankCorporateSerialNumbers(catalog, renderPdfs: true); return; }

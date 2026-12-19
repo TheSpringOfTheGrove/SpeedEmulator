@@ -248,7 +248,18 @@ public sealed class ZhenchengPrintBridgeService : IPrintPdfService
             "print-preview");
         Directory.CreateDirectory(directory);
 
-        var fileName = $"{SanitizeFileName(context.Bank.Name)}-{SanitizeFileName(context.BankUser.AccountName)}-{DateTime.Now:yyyyMMddHHmmss}.pdf";
+        string fileName;
+        if (FlowStatementFileNameService.IsWechatBank(context.Bank))
+        {
+            directory = Path.Combine(directory, $"wechat-{DateTime.Now:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(directory);
+            fileName = FlowStatementFileNameService.BuildDefaultFileName(context.Bank, context.BankUser, ".pdf");
+        }
+        else
+        {
+            fileName = $"{SanitizeFileName(context.Bank.Name)}-{SanitizeFileName(context.BankUser.AccountName)}-{DateTime.Now:yyyyMMddHHmmss}.pdf";
+        }
+
         var path = Path.Combine(directory, fileName);
         await ExportInternalAsync(context, path);
         return path;

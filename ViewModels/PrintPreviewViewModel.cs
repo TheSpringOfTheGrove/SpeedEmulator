@@ -316,7 +316,7 @@ public sealed class PrintPreviewViewModel : ObservableObject
         {
             Title = "导出PDF",
             Filter = "PDF文件 (*.pdf)|*.pdf",
-            FileName = $"{Bank.Name}-{BankUser.AccountName}.pdf",
+            FileName = FlowStatementFileNameService.BuildDefaultFileName(Bank, BankUser, ".pdf"),
             AddExtension = true,
             DefaultExt = ".pdf",
             OverwritePrompt = true
